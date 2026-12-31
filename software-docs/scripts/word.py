@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+from clauses import STAMP
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.style import WD_STYLE_TYPE
@@ -240,13 +241,16 @@ def front(doc, meta):
     p.paragraph_format.tab_stops.add_tab_stop(
         sec.page_width - sec.left_margin - sec.right_margin, WD_TAB_ALIGNMENT.RIGHT
     )
-    p.add_run(project + "\t" + number)
+    identity = number
+    if meta.get("volume"):
+        identity += "　" + meta["volume"]
+    p.add_run(project + "\t" + identity)
     border = el("pBdr")
     border.append(el("bottom", val="single", sz=4, space=4, color="555555"))
     p._p.get_or_add_pPr().append(border)
     if meta.get("classification"):
         doc.add_paragraph("密级　" + meta["classification"])
-    p = doc.add_paragraph(number + "\n" + meta["version"])
+    p = doc.add_paragraph(identity + "\n" + meta["version"])
     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     centered(doc, project, 22, 75)
     centered(doc, meta["title"], 30, 12)
@@ -281,7 +285,12 @@ def add_body(doc, md, root, cfg):
         head = re.fullmatch(r"(#{1,9}) [\d.]+ (.+)", lines[0])
         if not head:
             raise ValueError("标题必须带层级和编号 " + key)
-        p = doc.add_heading(head[2], len(head[1]))
+        # Appendix T starts at 5.2 without a numbered 5.1. Override only this run.
+        if md.startswith("<!-- rules:SDSR:") and re.fullmatch(r"5\.(?:[2-9]|10)", key):
+            p = doc.add_heading(key + " " + head[2], len(head[1]))
+            p._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+        else:
+            p = doc.add_heading(head[2], len(head[1]))
         bookmark(p, key)
         rows = []
         for line in lines[1:] + [""]:
@@ -410,4 +419,7 @@ def generate(mdfile, meta, out, layout=None, template=None):
             marks[0]._p.addprevious(node)
         marks[0]._p.getparent().remove(marks[0]._p)
     doc.core_properties.identifier = digest([meta, md])
+    stamp = STAMP.match(md)
+    if stamp:
+        doc.core_properties.version = stamp[1]
     save(doc, out)

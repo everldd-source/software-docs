@@ -21,8 +21,21 @@ NS = {"w": qn("w:p").split("}")[0][1:]}
 PENDING = ".//w:ins|.//w:del|.//w:moveFrom|.//w:moveTo|.//w:cellDel|.//w:cellIns"
 
 
+class UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ValueError(
+                f"重复 YAML 键，检查第 {node.start_mark.line + 1} 行起的映射"
+            )
+        return result
+
+
 def read(path):
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
+    data = yaml.load(Path(path).read_text(encoding="utf-8-sig"), Loader=UniqueLoader)
+    # Fail on recursive aliases while allowing shared, non-recursive sequences.
+    json.dumps(data, default=str)
+    return data
 
 
 def write(path, data, *, replace=False):

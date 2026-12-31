@@ -27,9 +27,13 @@ powershell.exe -NoProfile -STA -File software-docs/scripts/render.ps1 -InputDoc 
 
 同步默认预览，明确写入时追加 `--apply`。避免并发编辑同一份事实库。渲染只接收核实过的本地工作副本。若 Word 询问是否设为默认应用，选择否即可。首次启动弹窗可能需要先完成手动处理。
 
+## 对照 438C 编写与检查
+
+运行 `python software-docs/scripts/flow.py guide SRS` 查看条款提示，追加计划文件可展开重复章节。用 `audit SRS plan.yaml existing.docx` 对照实际文稿。详见[逐文种核对记录](docs/438c-review.md)和[条款库](software-docs/references/clauses.yaml)。
+
 ## 能力边界
 
 - [Skill 入口](software-docs/SKILL.md) 定义如何分析和写作。[操作指南](software-docs/references/workflow.md) 说明数据结构、命令、模板与回填限制。
 - [文种索引](software-docs/references/438c.yaml) 包含 20 个附录对应的文种、印刷页、章节和检查提示。标准原文由使用方在本地提供。[检查指南](software-docs/references/checks.md) 区分自动核对和逐条复核。本项目不提供合规认证。
 - 脚本提供格式处理、资料核对和增量合并，结合 Codex 进行语义判断。Markdown 支持约定的标题、段落、表格、图片及引用子集。复杂 Word 对象保留原件，逐个复核。脚本不会自动发布或向其他客户发送文档。
-- [需求与验收](docs/SPEC.md) 和 [设计说明](docs/DESIGN.md) 包含预期范围。项目功能测试命令为 `python tests/test_flow.py`，只使用虚构数据并在 build/tests 内工作。
+- [需求与验收](docs/SPEC.md) 和 [设计说明](docs/DESIGN.md) 包含预期范围。项目功能测试命令为 `python -B -m unittest discover -s tests -p "test_*.py" -v`，只使用虚构数据并在 build/tests 内工作。

@@ -4,7 +4,10 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from clauses import STAMP, guidance, header
 from docx import Document
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 from forms import NS, PENDING, digest, library, read, xml_parts
 
 REF = Path(__file__).resolve().parents[1] / "references"
@@ -21,33 +24,92 @@ def outline(code, plan, pack=PACK):
         **doc.get("children", {}),
     }
     result, used, repeatable = [], set(), set()
+    groups = plan.get("groups")
+    if groups is not None and (not groups or code not in ("SIP", "SUM")):
+        raise ValueError("分章须给出安装用户类型或使用指南分组")
+
+    def join(prefix, n):
+        return (prefix + "." if prefix else "") + str(n)
+
+    def objects(items):
+        for uid, title in items.items():
+            if (
+                not isinstance(uid, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", uid)
+                or uid == "pending"
+            ):
+                raise ValueError("无效或保留标识 " + str(uid))
+            if (
+                not isinstance(title, str)
+                or not title.strip()
+                or len(title.splitlines()) != 1
+            ):
+                raise ValueError("缺少实际标题 " + uid)
+            yield uid, title
 
     def add(path, key, pattern, title):
         if key in used:
             raise ValueError("重复条目标识 " + key)
         used.add(key)
-        why = plan.get("cut", {}).get(key)
-        if why is not None and not str(why).strip():
+        cuts = plan.get("cut", {})
+        why = cuts.get(key)
+        if key in cuts and (
+            not isinstance(why, str) or not why.strip() or "【待" in why
+        ):
             raise ValueError("缺少剪裁理由 " + key)
+        if (
+            key == "5"
+            and code in ("SSS", "IRS")
+            and plan.get("level") == "system"
+            and rules.get("clauses")
+            and not why
+            and not plan.get("body", {}).get(key)
+        ):
+            why = "本规格适用于系统级，第5章追溯要求不适用。"
+        if why and plan.get("body", {}).get(key):
+            raise ValueError("剪裁与正文冲突 " + key)
         result.append((path, key, title, why))
         if not why:
             visit(path, key, pattern)
 
     def visit(path, key, pattern):
-        join = lambda prefix, n: (prefix + "." if prefix else "") + str(n)
         fixed = children.get(pattern, [])
-        for i, title in enumerate(fixed, 1):
-            add(join(path, i), join(key, i), join(pattern, i), title)
+        start = doc.get("first", {}).get(pattern, 1)
+        for i, title in enumerate(fixed, start):
+            if not pattern and groups and i == 5:
+                for n, (uid, group) in enumerate(objects(groups), 5):
+                    add(str(n), "5." + uid, "5", group)
+                continue
+            n = i + len(groups) - 1 if not pattern and groups and i > 5 else i
+            add(join(path, n), join(key, i), join(pattern, i), title)
         label = doc.get("repeat", {}).get(pattern)
         if label:
             repeatable.add(key)
-            items = plan.get("items", {}).get(key, {"pending": "【待补】" + label})
-            if not items:
-                raise ValueError("空动态组请补充对象或明确剪裁依据 " + key)
-            for i, (uid, title) in enumerate(items.items(), len(fixed) + 1):
-                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", uid):
-                    raise ValueError(uid)
+            items = plan.get("items", {}).get(key)
+            if items is None and key not in plan.get("items", {}):
+                entries = [("pending", "【待补】" + label)]
+            elif (
+                items == {}
+                and isinstance(plan.get("body", {}).get(key), str)
+                and plan["body"][key].strip()
+            ):
+                # Explicit zero cases or a documented reference to another specification.
+                entries = []
+            elif not items:
+                raise ValueError("空动态组请补充对象、正文依据或明确剪裁 " + key)
+            else:
+                entries = list(objects(items))
+            offset = start + len(fixed)
+            for i, (uid, title) in enumerate(entries, offset):
                 add(join(path, i), join(key, uid), join(pattern, "X"), title)
+            suffix = doc.get("after", {}).get(pattern)
+            if suffix:
+                add(
+                    join(path, offset + len(entries)),
+                    join(key, "_priority"),
+                    join(pattern, "Y"),
+                    suffix,
+                )
 
     visit("", "", "")
     for field in ("cut", "items", "body", "links"):
@@ -57,26 +119,30 @@ def outline(code, plan, pack=PACK):
     return result
 
 
+def guide(code, plan, pack=PACK):
+    return guidance(code, plan, pack, outline(code, plan, pack))
+
+
 def draft(code, plan, pack=PACK):
+    expected = outline(code, plan, pack)
+    stamp = guidance(code, plan, pack, expected).get("stamp")
+    parents = {key.rpartition(".")[0] for _, key, _, _ in expected}
     chunks = []
-    for num, key, title, why in outline(code, plan, pack):
+    for num, key, title, why in expected:
         depth = num.count(".") + 1
         body = plan.get("body", {}).get(key, "")
         if why:
-            if body:
-                raise ValueError("剪裁与正文冲突 " + key)
-            body = ("本章无内容。" if depth == 1 else "本条无内容。") + str(why)
-        if not body and not any(
-            x.startswith(key + ".")
-            for x in list(plan.get("body", {})) + list(plan.get("items", {}))
-        ):
+            body = ("本章无内容。" if depth == 1 else "本条无内容。") + why
+        if not body and (key not in parents or (code == "SDSR" and key == "5")):
             body = "【待补】" + title
-        chunks.append(f"<!-- block:{key} -->\n{'#' * depth} {num} {title}\n\n{body}")
-    return "\n\n".join(chunks) + "\n"
+        heading = f"<!-- block:{key} -->\n{'#' * depth} {num} {title}"
+        chunks.append(heading + ("\n\n" + body if body else ""))
+    prefix = f"<!-- rules:{stamp} -->\n" if stamp else ""
+    return prefix + "\n\n".join(chunks) + "\n"
 
 
 def blocks(md):
-    parts = BLOCK.split(md.replace("\r\n", "\n"))
+    parts = BLOCK.split(STAMP.sub("", md).replace("\r\n", "\n"))
     if parts[0].strip() or len(parts) == 1 or len(set(parts[1::2])) != len(parts[1::2]):
         raise ValueError("正文块标识缺失、重复或存在未归属内容")
     return dict(zip(parts[1::2], (part.strip() for part in parts[2::2])))
@@ -126,7 +192,7 @@ def merge(old, human, fresh):
                 value = "\n".join(base)
         if value is not None:
             result[key] = value
-    return "\n\n".join(
+    return header(fresh) + "\n\n".join(
         f"<!-- block:{k} -->\n{v}" for k, v in result.items()
     ) + "\n", conflicts
 
@@ -157,7 +223,7 @@ def impact(before, after, plans):
     }
 
 
-def inspect_doc(path):
+def inspect_doc(path, sections=None):
     doc = Document(path)
 
     def texts(xml):
@@ -183,10 +249,31 @@ def inspect_doc(path):
             if n.startswith("word/embeddings/") or n.endswith("vbaProject.bin"):
                 issues.append("嵌入对象需核实 " + n)
     headings, body, levels = [], [], []
-    for p in doc.paragraphs:
+    for node in doc._element.body:
+        if (
+            node.tag == qn("w:tbl")
+            and sections
+            and (
+                node.xpath(".//w:drawing")
+                or any(t.strip() for t in node.xpath(".//w:t/text()"))
+            )
+        ):
+            sections[-1]["body"].append("[表]")
+        if node.tag != qn("w:p"):
+            continue
+        p = Paragraph(node, doc)
         if p.style.name.startswith("Heading ") and p.text:
             headings.append(p.text)
             levels.append(int(p.style.name.split()[-1]))
+            if sections is not None:
+                sections.append(
+                    {"marks": node.xpath(".//w:bookmarkStart/@w:name"), "body": []}
+                )
+        elif sections and not p.style.name.startswith(("TOC", "toc", "Caption")):
+            if p.text.strip():
+                sections[-1]["body"].append(p.text.strip())
+            elif node.xpath(".//w:drawing|.//w:instrText[contains(.,'REF ')]"):
+                sections[-1]["body"].append("[对象]")
         if not p.style.name.startswith(("TOC", "toc")):
             body.append(p.text)
     tables = [[[cell.text for cell in row.cells] for row in t.rows] for t in doc.tables]
@@ -200,6 +287,7 @@ def inspect_doc(path):
             issues.append("未明确纸张尺寸")
     return {
         "headings": headings,
+        "stamp": doc.core_properties.version,
         "levels": levels,
         "issues": issues,
         "hidden_check": hidden,
@@ -211,31 +299,80 @@ def inspect_doc(path):
 
 def audit(code, plan, path, pack=PACK):
     expected = outline(code, plan, pack)
-    report = inspect_doc(path)
-    titles = report["headings"]
-    issues = report["issues"]
+    guidebook = guidance(code, plan, pack, expected)
+    sections = []
+    report = inspect_doc(path, sections)
+    titles, issues = report["headings"], report["issues"]
+    report["guide"] = guidebook
+    report["review"] = guidebook["review"]
+    if guidebook.get("stamp") and report["stamp"] != guidebook["stamp"]:
+        issues.append(
+            "规则版本或摘要不匹配" if report["stamp"] else "无规则摘要，来源待核"
+        )
+    parents = {key.rpartition(".")[0] for _, key, _, _ in expected}
+    marked = any(
+        re.fullmatch(r"SD[0-9a-f]{28}", m) for s in sections for m in s["marks"]
+    )
+    if not marked and guidebook.get("stamp") and report["stamp"]:
+        issues.append("正文定位书签缺失，需核实重复实例")
     idx = 0
-    for num, key, title, why in expected:
+    for j, (num, key, title, why) in enumerate(expected):
+        row = guidebook["sections"][j] if guidebook["sections"] else {}
+        errors = []
+        if "pending" in key.split("."):
+            errors.append("未展开实例")
+        if not plan.get("links", {}).get(key) and (
+            why or key not in parents or plan.get("body", {}).get(key)
+        ):
+            report.setdefault("check_sources", []).append(key)
+        if row.get("zero_instances"):
+            report.setdefault("check_exceptions", []).append(key)
+        mark = "SD" + digest(key)[:28]
         pos = next(
             (
                 i
                 for i in range(idx, len(titles))
-                if titles[i] in (title, num + " " + title)
+                if (
+                    mark in sections[i]["marks"]
+                    if marked
+                    else titles[i] in (title, num + " " + title)
+                )
             ),
             None,
         )
         if pos is None:
-            issues.append(num + " 缺失、标题或顺序待核 " + title)
+            errors.append("缺失、位置或顺序异常")
         else:
+            if titles[pos] not in (title, num + " " + title):
+                errors.append("标题或显式编号不匹配")
             if report["levels"][pos] != num.count(".") + 1:
-                issues.append(num + " 标题层级不匹配")
+                errors.append("标题层级不匹配")
+            content = "".join(sections[pos]["body"])
+            if why:
+                marker = "本章无内容。" if "." not in num else "本条无内容。"
+                if (
+                    not content.startswith(marker)
+                    or content[len(marker) :].strip() != why.strip()
+                ):
+                    errors.append("剪裁声明或理由不符")
+            elif not content and (
+                key not in parents
+                or (code == "SDSR" and key == "5")
+                or row.get("zero_instances")
+            ):
+                errors.append("正文为空")
+            elif content.startswith(("本章无内容", "本条无内容")):
+                errors.append("计划未登记剪裁")
+            if re.search(r"【待[补核]】|\{\{[^}]+\}\}", content + titles[pos]):
+                errors.append("占位")
             idx = pos + 1
-        if not why and not plan.get("links", {}).get(key):
-            report.setdefault("check_sources", []).append(key)
+        row["findings"] = errors
+        for err in errors:
+            if err in ("占位", "未展开实例") and "有占位或引用错误" in issues:
+                continue
+            issues.append(f"{num} [{key}] {title} {err}")
     if len(titles) != len(expected):
         issues.append("标题数量不同，核对附录、增补及剪裁")
-    spec = read(pack)["documents"][code]
-    report["review"] = spec["check"]
     report["conclusion"] = (
         "需处理" if issues else "结构初检无异常，语义、授权及渲染待核实"
     )

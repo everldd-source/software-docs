@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from clauses import header
 from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -19,7 +20,7 @@ from forms import (
     write,
     xml_parts,
 )
-from rules import PACK, audit, blocks, draft, impact, inspect_doc, merge, outline
+from rules import PACK, audit, blocks, draft, guide, impact, inspect_doc, merge, outline
 from word import generate, sample_styles
 
 
@@ -88,7 +89,10 @@ def recover(md, original, edited, out):
         elif values != b[key][1]:
             source[key] = head + "\n\n" + "\n\n".join(b[key][1])
     create(
-        out, "\n\n".join(f"<!-- block:{k} -->\n{v}" for k, v in source.items()) + "\n"
+        out,
+        header(text(md))
+        + "\n\n".join(f"<!-- block:{k} -->\n{v}" for k, v in source.items())
+        + "\n",
     )
     return {
         "review_original_objects": pending,
@@ -152,6 +156,7 @@ def main():
     subs = parser.add_subparsers(dest="command", required=True)
     for cmd, fields in {
         "catalog": "",
+        "guide": "code",
         "form": "db out",
         "sync": "db form",
         "draft": "code db plan out",
@@ -170,6 +175,8 @@ def main():
             sp.add_argument(
                 field.rstrip("+"), **({"nargs": "+"} if field.endswith("+") else {})
             )
+        if cmd == "guide":
+            sp.add_argument("plan", nargs="?")
         if cmd == "sync":
             sp.add_argument("--apply", action="store_true")
         if cmd == "form":
@@ -179,6 +186,8 @@ def main():
             sp.add_argument("--template")
     a = parser.parse_args()
     cmd = a.command
+    if cmd == "guide":
+        return guide(a.code, read(a.plan) if a.plan else {}, a.pack)
     if cmd == "catalog":
         pack = read(a.pack)
         return {

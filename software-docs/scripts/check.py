@@ -13,6 +13,63 @@ from lxml import etree
 from rules import PACK, audit, outline
 
 
+def evidence_checks(code, plan, facts, report):
+    issues = report["issues"]
+    level = plan.get("level")
+    if code in ("SSS", "IRS"):
+        levels = (
+            ("system", "subsystem")
+            if code == "SSS"
+            else ("system", "subsystem", "component")
+        )
+        if level not in levels:
+            issues.append("需明确层级以核实第5章追溯适用性")
+    active = set()
+    for item in report["coverage"]:
+        if not item["reason"]:
+            active.update(item["sources"])
+    for uid in sorted(active):
+        fact = facts[uid]
+        if fact.get("kind") != "requirement":
+            continue
+        if code in ("SSS", "IRS", "SRS"):
+            if not str(fact.get("method") or "").strip():
+                issues.append("缺合格性方法 " + uid)
+            need_origin = code == "SRS" or level in ("subsystem", "component")
+            if need_origin and not any(
+                str(fact.get(k) or "").strip() for k in ("parent", "derived_from")
+            ):
+                issues.append("缺上级或派生依据 " + uid)
+        report["trace"][uid] = {
+            k: fact.get(k) for k in ("parent", "derived_from", "method")
+        }
+    for uid in plan.get("required_ids", []):
+        if uid not in active:
+            issues.append("分配项未覆盖 " + uid)
+    if code == "STR":
+        for item in report["coverage"]:
+            key = item["block"]
+            if item["reason"] or not re.fullmatch(r"4\.[^.]+", key):
+                continue
+            ids = [
+                uid
+                for section in report["coverage"]
+                if not section["reason"]
+                and (section["block"] == key or section["block"].startswith(key + "."))
+                for uid in section["sources"]
+            ]
+            if not any(
+                facts[i].get("kind") == "result" and facts[i].get("evidence")
+                for i in ids
+            ):
+                issues.append("未找到实测依据 " + key)
+        if not any(
+            facts[i].get("kind") == "result" and facts[i].get("evidence")
+            for i in active
+        ):
+            issues.append("未找到实测依据")
+
+
 def verify(code, dbfile, planfile, docx, pdf, pack=PACK):
     db, plan = library(dbfile), read(planfile)
     unresolved = validate_plan(plan, db)
@@ -42,24 +99,7 @@ def verify(code, dbfile, planfile, docx, pdf, pack=PACK):
         for other in row.get("depends", []):
             if other not in db["facts"]:
                 issues.append("关联编号未解析 " + key + " / " + other)
-        if row.get("kind") != "requirement":
-            continue
-        if code in ("SRS", "IRS", "SSS"):
-            if not row.get("method"):
-                issues.append("缺合格性方法 " + key)
-            if not (row.get("parent") or row.get("derived_from")):
-                issues.append("缺上级或派生依据 " + key)
-        report["trace"][key] = {
-            k: row.get(k) for k in ("parent", "derived_from", "method")
-        }
-    for key in plan.get("required_ids", []):
-        if key not in source_ids:
-            issues.append("分配项未覆盖 " + key)
-    if code == "STR" and not any(
-        db["facts"][i].get("kind") == "result" and db["facts"][i].get("evidence")
-        for i in source_ids
-    ):
-        issues.append("未找到实测依据")
+    evidence_checks(code, plan, db["facts"], report)
     if unresolved:
         issues.append("存在未核实的关联字段")
     forbidden = plan.get("exclude_markers", [])
@@ -94,9 +134,16 @@ def verify(code, dbfile, planfile, docx, pdf, pack=PACK):
     for page in report["pages"]:
         if page["flags"] or page["overflow"] or not page["length"]:
             issues.append("核对 PDF 页 " + str(page["number"]))
-    report["conclusion"] = (
-        "需处理" if issues else "自动初检无明确异常，仍需逐条复核及目视排版审查"
-    )
+    if (
+        report.get("check_sources")
+        or report.get("check_exceptions")
+        or report.get("hidden_check")
+    ):
+        report["conclusion"] = "需处理" if issues else "来源、适用性或隐藏内容待核证"
+    else:
+        report["conclusion"] = (
+            "需处理" if issues else "自动初检无明确异常，仍需逐条复核及目视排版审查"
+        )
     return report
 
 
