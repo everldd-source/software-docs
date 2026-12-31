@@ -14,6 +14,11 @@ def chapters(s, log):
     error = s["error"] + "。"
     limit = s["limit"] + "。"
     io = f"IF-01　{api} 接收{s['input']}，输出为{s['output']}。"
+    if api == "packaging.version.Version":
+        io = (
+            f"IF-01　{api} 接收版本文本并构造 Version 对象。"
+            "调用方用 str() 取得规范化字符串。无效输入在构造时引发 InvalidVersion。"
+        )
     usage = s["example"]
     signature = f"源码 {s['module']}，核对 SHA-256 前 16 位 {log['source'][:16]}，全值见 log.json。"
     env = f"实测采用 Windows、CPython {log['python']} 和 {name}。仅在独立目录加载指定版本，不写入上游源文件。"
@@ -314,7 +319,7 @@ def chapters(s, log):
 5.4 原件与响应分开编号，按同一版本和用例号关联。
 5.5 升级前备份输入及最近一次成功回执，核对摘要后方可恢复。
 5.6 {error}
-5.7 {s["output"]}。第三例的预期记录为 {s["cases"][2][1]}，请勿据此判断全部输入。
+5.7 {"调用方记录" if api == "packaging.version.Version" else ""}{s["output"]}。第三例的预期记录为 {s["cases"][2][1]}，请勿据此判断全部输入。
 5.8 常用入口 {api}。首例应得到 {s["cases"][0][1]}。""",
     )
     put(

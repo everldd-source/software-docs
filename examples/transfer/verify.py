@@ -148,6 +148,14 @@ def examine(folder):
                 stem + " 标识版本页眉异常",
             )
         compare_body(kind, plan, db, PACK, sections, errors, errors)
+        if code == "PV" and kind in ("SRS", "SDD", "IDD"):
+            require(
+                any(
+                    "构造 Version 对象" in p.text and "str()" in p.text
+                    for p in doc.paragraphs
+                ),
+                "须区分构造结果和字符串转换",
+            )
         if kind not in ("DBDD", "FSM"):
             cells = [[c.text for c in row.cells] for row in doc.tables[-1].rows]
             require(
