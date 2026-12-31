@@ -206,6 +206,22 @@ def verify(work, client, n, dest):
 
                     from complex_trial import workbook
 
+                    native = len(expected[code]) == 4
+                    if native:
+                        last = expected[code][3]
+                        caption = ["初次交接", "再次复核", "终次复核"][
+                            n - 4
+                        ] + " · 保留首次登记值"
+                        require(
+                            last["attachments"][0]["rows"]
+                            == [
+                                ["客户", "文种", "复核轮次"],
+                                [client, code, str(n - 3)],
+                            ]
+                            and len(last["floating"]) == 2
+                            and last["paragraphs"][1:] == ["登记", "核对", caption],
+                            "嵌入表或浮动图文错配 " + code,
+                        )
                     sheet = expected[code][2]
                     blob = workbook(f"{client} / {code} / 第{n - 3}次核对")
                     require(
@@ -287,7 +303,11 @@ def verify(work, client, n, dest):
                     x = (margin + 100 + 7 * (n - 4)) * 72 / 25.4
                     require(
                         "随附交接单" in pages[1]
-                        and len(boxes) == 3
+                        and len(boxes) == (6 if native else 3)
+                        and (
+                            not native
+                            or ("登记核对" + "".join(caption.split())) in pages[1]
+                        )
                         and sum(
                             abs(b.x0 - x) < 1.5 and abs(b.width - 20 * 72 / 25.4) < 1
                             for b in boxes
@@ -381,6 +401,28 @@ def verify(work, client, n, dest):
                             snapshot(Document(bad)) != expected[code], kind + "漏检"
                         )
                         negative[code] += "、" + kind + "已检出"
+                    if len(expected[code]) == 4:
+                        from binary_sheet import build, office_layout
+                        from drawings import primary
+
+                        for kind in ("二进制替换", "组合移位", "文本框改写"):
+                            mutant = Document(scratch / (name + ".docx"))
+                            body = primary(mutant._element.body)
+                            group, textbox = query(body, ".//wp:anchor")[-2:]
+                            if kind == "二进制替换":
+                                rid = query(body, ".//w:object")[-1][-1].get(qn("r:id"))
+                                mutant.part.rels[rid].target_part._blob = office_layout(
+                                    build([["其他版本"]])
+                                )
+                            elif kind == "组合移位":
+                                query(group, ".//a:xfrm/a:off")[1].set("x", "12000")
+                            else:
+                                query(textbox, ".//w:t")[0].text = "其他"
+                            mutant.save(bad)
+                            require(
+                                snapshot(Document(bad)) != expected[code], kind + "漏检"
+                            )
+                            negative[code] += "、" + kind + "已检出"
                 continue
             target = next(p for p in doc.paragraphs if "VOID" in p.text)
             target.text = target.text.replace("VOID", "MISS")
