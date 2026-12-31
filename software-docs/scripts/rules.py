@@ -167,8 +167,22 @@ def keyed_table(text):
     rows = [[cell.strip() for cell in lines[i][1:-1].split("|")] for i in indexes]
     header = rows[0]
     if (
-        header[0] not in ("ID", "编号", "标识", "需求编号", "用例编号")
+        header[0]
+        not in (
+            "ID",
+            "编号",
+            "标识",
+            "需求编号",
+            "用例编号",
+            "文件标识",
+            "软件",
+            "文件",
+            "任务",
+            "返回",
+        )
         or len(header) < 2
+        or not all(header)
+        or len(set(header)) != len(header)
     ):
         return None
     if not all(header) or len(set(header)) != len(header):

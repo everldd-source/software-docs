@@ -135,7 +135,10 @@ class RoundTrip(unittest.TestCase):
         out = self.path / "human.md"
         report = recover(self.path / "sample.md", src, self.edit, out)
         self.assertIn("资料管理员定期", out.read_text(encoding="utf8"))
-        self.assertIn("2", report["review_original_objects"])
+        self.assertNotIn("2", report["review_original_objects"])
+        self.assertIn("表题 引用资料", out.read_text(encoding="utf8"))
+        self.assertIn("DEMO-DATA | 运行记录字段说明 | 1.0", out.read_text(encoding="utf8"))
+        self.assertIn("3.2.query", report["review_original_objects"])
 
     def test_all_document_types(self):
         pack = read(PACK)["documents"]

@@ -72,7 +72,12 @@ def view(path, keys, *, simple_tables=False, captions=False):
                 sections[current] = [p.text, []]
             elif current:
                 if captions and p.style.name == "Caption":
-                    sections[current][1].append(p.text)
+                    caption = p.text
+                    if simple_tables and "SEQ 表" in "".join(
+                        node.xpath(".//w:instrText/text()")
+                    ):
+                        caption = re.sub(r"^表[0-9]*-[0-9]*　", "表题 ", caption)
+                    sections[current][1].append(caption)
                 elif node.xpath(
                     ".//w:drawing|.//w:fldChar|.//w:object|.//w:sdt|.//w:hyperlink"
                 ):
@@ -100,9 +105,11 @@ def recover_table(block, original, edited):
     if len(before) != 1 or len(after) != 1 or any(v is None for v in original + edited):
         return None
     outside = [s for s in lines[1:] if s.strip() and not s.startswith("|")]
-    if outside != [v for v in original if isinstance(v, str)] or outside != [
-        v for v in edited if isinstance(v, str)
-    ]:
+    # Match the caption text in its own block. Word assigns the displayed number.
+    original_text = [v for v in original if isinstance(v, str)]
+    if original_text != [v for v in edited if isinstance(v, str)]:
+        return None
+    if outside != original_text:
         return None
     if original.index(before[0]) != edited.index(after[0]):
         return None
@@ -123,8 +130,8 @@ def recover_table(block, original, edited):
 
 def recover(md, original, edited, out):
     source = blocks(text(md))
-    a, _ = view(original, source, simple_tables=True)
-    b, notes = view(edited, source, simple_tables=True)
+    a, _ = view(original, source, simple_tables=True, captions=True)
+    b, notes = view(edited, source, simple_tables=True, captions=True)
     if list(a) != list(source) or list(b) != list(a):
         raise ValueError("标题定位变化，保留原稿，按对应关系人工复核")
     pending = []
@@ -143,7 +150,17 @@ def recover(md, original, edited, out):
             continue
         if [x for x in body if x.strip()] != values or not head.endswith(" " + title):
             raise ValueError("原 Word 与 Markdown 基线不匹配 " + key)
-        if title != b[key][0] or any("<!-- block:" in s for s in b[key][1]):
+        if title != b[key][0] or (
+            values != b[key][1]
+            and any(
+                re.search(
+                    r"<!--|\[\[|\{\{|^([|#]|!\[|表题 |图题 |\[横向\]|\[纵向\])|[\r\n]",
+                    s,
+                )
+                or s != s.strip()
+                for s in b[key][1]
+            )
+        ):
             pending.append(key)
         elif values != b[key][1]:
             source[key] = head + "\n\n" + "\n\n".join(b[key][1])
