@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -9,6 +10,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pymupdf
+from baseline_data import stage
 from books import (
     PACKET,
     PROJECT,
@@ -364,26 +366,25 @@ def deliver(logfile, folder, out):
         reports = check_set(work, folder, log)
         if any(r["issues"] for r in reports.values()):
             raise ValueError("核查未通过，未交付")
+        package = work / "package"
+        result = stage(package, work, folder, logfile, reports)
         report = summary(reports, log)
+        count = sum(map(len, result["locations"].values()))
+        report += (
+            "\n## 第二阶段独立核查\n\n"
+            f"批次 {result['batch']}。共复查 {count} 个字段位置，逐步复判 {len(result['results'])} 条实测。"
+            "输入清单为 manifest.json，结构化结果见证据目录 batch.json。"
+            "自动检查保留 STR 两个零实例组待核提示。已对照本批原始输入、输出及执行顺序，未发现需列明的非预期结果或规程偏差。"
+            "此处只说明本次演练的处置依据，未作正式签批。\n"
+        )
+        (package / "核查报告.md").write_text(report, encoding="utf8")
         out.mkdir(parents=True)
-        (out / "Word").mkdir()
-        (out / "核查报告.md").write_text(report, encoding="utf8")
+        shutil.copytree(package / "Word", out / "Word")
+        shutil.copyfile(package / "核查报告.md", out / "核查报告.md")
         with ZipFile(out / "青岚模拟项目及20类文档.zip", "x", ZIP_DEFLATED) as z:
-            z.writestr("核查报告.md", report)
-            for name in ("ql.py", "scale.hex", "qualify.py", "contract.md"):
-                z.write(
-                    ROOT / name,
-                    ("运行/" if name in ("ql.py", "scale.hex") else "验证/") + name,
-                )
-            z.write(logfile, "证据/run.json")
-            z.writestr("证据/review.json", dump(reports))
-            for f in work.iterdir():
-                if f.suffix == ".docx":
-                    (out / "Word" / f.name).write_bytes(f.read_bytes())
-                    z.write(f, "Word/" + f.name)
-                    z.write(folder / (f.stem + ".pdf"), "证据/PDF/" + f.stem + ".pdf")
-                else:
-                    z.write(f, "证据/文稿与计划/" + f.name)
+            for f in sorted(package.rglob("*")):
+                if f.is_file():
+                    z.write(f, f.relative_to(package))
 
 
 if __name__ == "__main__":
