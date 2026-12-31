@@ -39,7 +39,7 @@ OPS = {
     "等于": "=",
 }
 NUMBER = re.compile(
-    r"(不得超过|不超过|不低于|小于等于|小于|低于|不足|至少|至多|大于|超过|[<>]=?|[≤≥=]|为|是|等于)?\s*(\d+(?:\.\d+)?)\s*(毫秒|ms|秒|s|公斤|千克|kg|克|g)(?![A-Za-z])"
+    r"(不得超过|不超过|不低于|小于等于|小于|低于|不足|至少|至多|大于|超过|[<>]=?|[≤≥=]|为|是|等于)?\s*([+−-]?\d+(?:\.\d+)?)\s*(毫秒|ms|秒|s|公斤|千克|kg|克|g)(?![A-Za-z])"
 )
 CODE = re.compile(
     r"(不应|不得|禁止|不能|不会|并非|不是|不)?(?:再|应|将|会|直接|自动|为|的|时|则|需|码|错误码|返回码|响应码|结果|提示码|[ ,:])*?(?:返回|应答|显示|提示|输出|得到|报出|报|改为|为|是)(?:码|值|错误|应|为|是|改为|[: ,“”「」\x22])*\s*([A-Z][A-Z0-9_-]*)\b",
@@ -79,7 +79,7 @@ def statements(path, keys):
 def quantity(value, unit, op):
     require(unit in UNITS, "未知单位 " + unit)
     dimension, factor = UNITS[unit]
-    num = Decimal(str(value)) * factor
+    num = Decimal(str(value).replace("−", "-")) * factor
     return f"{dimension} {OPS.get(op, op) or '='} {num.normalize():f}"
 
 
@@ -134,7 +134,11 @@ def claims(text, rule):
             if re.search(r"(?:并非不|不是不|不能不)", tail[: hit.start() + 2]):
                 yield None, False, "否定范围待核"
                 continue
-            if re.search(r"(?:或|/|、)\s*[A-Z]", tail[hit.end() :]):
+            rest = tail[hit.end() :]
+            if re.search(r"(?:或|/|、)\s*[A-Z]", rest) or (
+                re.match(r"\s*,?\s*(?:但|却|也|而|实际|仍)", rest)
+                and CODE.search(rest)
+            ):
                 yield None, False, "多个备选值"
                 continue
         elif kind == "action":
@@ -145,7 +149,11 @@ def claims(text, rule):
                 hit = inverse
             if not hit or hit.start() > 22:
                 continue
-            sub = tail[: hit.start()]
+            if inverse and hit is not inverse:
+                yield None, False, "同时出现正反动作"
+                continue
+            # A negation in an earlier clause may modify a different action.
+            sub = re.split(r"[,但却]|然而|仍然|仍会", tail[: hit.start()])[-1]
             if re.search(r"不是不|并非不|不能不|无法确认|能否", sub):
                 yield None, False, "否定范围待核"
                 continue
@@ -157,6 +165,9 @@ def claims(text, rule):
             hit = NUMBER.search(tail)
             if not hit or hit.start() > 12:
                 yield None, False, "缺少数值或适用单位"
+                continue
+            if NUMBER.search(tail, hit.end()):
+                yield None, False, "多个量值待核"
                 continue
             value = quantity(hit[2], hit[3], hit[1])
             neg = bool(re.search("并非|不是|不得为", tail[: hit.start()]))

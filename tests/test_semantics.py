@@ -90,6 +90,14 @@ class Prose(unittest.TestCase):
         self.assertEqual(f["R"]["documents"], ["0", "2"])
         self.assertEqual((len(e), len(p)), (1, 1))
 
+    def test_mixed_claims_and_signed_quantities(self):
+        code = {"kind": "code", "terms": ["未命中"], "step": "TC/1"}
+        f, e, p = self.audit(code, "未命中返回 VOID，实际却返回 MISS")
+        self.assertEqual((f["R"]["documents"], e, len(p)), ([], [], 1))
+        qty = {"kind": "quantity", "terms": ["上限"], "value": 5, "unit": "kg"}
+        f, e, p = self.audit(qty, "上限为−5000 g", "上限为5 kg，另有4 kg")
+        self.assertEqual((f["R"]["documents"], len(e), len(p)), ([], 1, 1))
+
     def test_overwrite(self):
         rule = {
             "kind": "action",
@@ -104,6 +112,8 @@ class Prose(unittest.TestCase):
             "重录后应保持原值",
             "重录可覆盖原值",
             "重录并非不能覆盖原值",
+            "重录不报错，但会覆盖原值",
+            "重录后保持原值，又覆盖原值",
         )
         self.assertEqual(f["R"]["documents"], ["0", "1"])
-        self.assertEqual((len(e), len(p)), (1, 1))
+        self.assertEqual((len(e), len(p)), (2, 2))
