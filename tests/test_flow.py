@@ -67,6 +67,19 @@ class RoundTrip(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_plan(dict(db, links={"1": ["UNKNOWN"]}), db)
 
+    def test_form_rows_allow_long_values_and_later_word_edits(self):
+        db = read(self.db)
+        db["facts"]["REQ-001"]["value"] = "读取原件并复核。\n" * 100 + "最后一行"
+        write(self.db, db, replace=True)
+        export_form(self.db, self.edit, "详细")
+        doc = Document(self.edit)
+        self.assertIn("最后一行", doc._element.xml)
+        for table in doc.tables:
+            self.assertTrue(table.rows[0]._tr.xpath("./w:trPr/w:tblHeader"))
+            for row in table.rows[1:]:
+                self.assertFalse(row._tr.xpath("./w:trPr/w:cantSplit"))
+        self.assertEqual(import_form(self.db, self.edit, True)["written"], 0)
+
     def test_incremental_does_not_delete(self):
         export_form(self.db, self.edit, "增量")
         doc = Document(self.edit)

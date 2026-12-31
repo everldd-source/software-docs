@@ -10,6 +10,8 @@ from zipfile import ZipFile
 
 import yaml
 from docx import Document
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from lxml import etree
@@ -175,6 +177,13 @@ def export_form(dbfile, out, mode):
             [28, 34, 17, 21],
         )
         for cells, (key, row) in zip(t.rows[1:], rows):
+            # Controls are filled after table layout and can grow again in Word.
+            # Unsplittable rows taller than a page lose text in print.
+            for flag in cells._tr.xpath("./w:trPr/w:cantSplit"):
+                flag.getparent().remove(flag)
+            for cell in cells.cells:
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+            cells.cells[1].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.LEFT
             for j, (kind, text, opts) in enumerate(
                 [
                     ("v:", row["value"], None),
