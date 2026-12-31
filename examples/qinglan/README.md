@@ -134,3 +134,18 @@ if ($LASTEXITCODE) { throw '判读复核或打包失败' }
 - 每批核查将附件替换、预览替换、浮图移位及公式修改分别注入隔离副本。另运行 `python -B -m unittest discover -s tests -p test_attachments.py` 检查重名、互换、间隔段、冲突及伪装附件。带样式工作簿测试可选依赖为 openpyxl。
 - 独立语义盲测可使用 `python -B examples/qinglan/blind_trial.py 渲染目录 新建隔离目录 题组.json 事实.md`。题组的 `pairs` 为 60 个“上下文|断言”字符串。输出 cases.json 回指 20 个 Word 副本中的段落或单元格。运行 Skill 的模型按独立依据逐组判读，锁定后才揭晓参考答案。题组及答案分开保管，禁止将反例纳入成品。
 - 真实客户稿处理范围见[浮动图、内嵌表格与重复对象](../../software-docs/references/attachments.md)。
+
+## 二进制工作簿、原生图形与未配对盲测
+
+按上节另选新的测试目录和输出目录，将 `campaign.py extended` 改成 `campaign.py native`。安装脚本依赖中的 xlwt。每轮还会在各册加入一个 Excel.Sheet.8 交接登记表、两个矩形和一个箭头组成的流程图、一个浮动文本框。核查程序对二进制附件、组合位置和文字另做三次替换，并检查 Word 重存后的兼容分支与交接页。模拟稿使用已知数据和固定图标，禁止自动批准来源不明的附件。
+
+未配对盲测使用已渲染的 20 册和一份独立的 UTF-8 文本，每行一句，共 60 句。每句各插入一个段落和另一册的表格，计分去重。测试副本不进入成品。以项目根目录为起点运行
+
+```powershell
+python -B examples/qinglan/discovery_trial.py prepare build/tests/blind $rendered $contract $lines
+python -B examples/qinglan/discovery_trial.py lock build/tests/blind $topics
+# 保存上一步打印的摘要，取得答案后再执行
+python -B examples/qinglan/discovery_trial.py score build/tests/blind $lines $key $hash
+```
+
+`$topics` 按[开放分组](../../software-docs/references/discovery.md)填写，并增加 conflicts 数组。每项包含两个已归组段号组成的 ids 和判为冲突的 reason。样本行号不用于分组。答案文件按原样本行号列出相关句对，用英文逗号分隔，例如 `01-03A,02-06B`。A 表示可并存，B 表示冲突。其余为无关对。score.json 仅统计这 60 句之间的 1770 个无向组合。
