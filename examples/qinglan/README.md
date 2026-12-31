@@ -125,3 +125,12 @@ $name = '澄湖资料中心-V1.4'
 python -B "$ex/check_trial.py" "$dest/$name.zip" "$dest/$name-判读.json" "dist/qinglan-unmarked/$name.zip"
 if ($LASTEXITCODE) { throw '判读复核或打包失败' }
 ```
+
+## 浮动图、工作簿和三轮升级
+
+使用独立的新目录，沿用上节命令，将 `$work` 改为 `build/tests/qinglan-extended`，将 `3,4,5` 改为 `3,4,5,6`，使用 `campaign.py extended`，输出选用全新的 `dist/qinglan-extended`。每轮必须等 Word 保存完成后再启动下一轮。V1.6 将未命中应答改为 EMPTY，数据库非空约束保持原样。
+
+- 演练程序创建两套模板、未标记交接表、原生换算公式、带预览的内嵌 XLSX 和四周环绕浮动图。按已知模拟附件字节批准每个选位记录。不同批次的交接单、图片位置和文字格式分别核对。真实客户稿严禁直接沿用示例的自动批准做法。
+- 每批核查将附件替换、预览替换、浮图移位及公式修改分别注入隔离副本。另运行 `python -B -m unittest discover -s tests -p test_attachments.py` 检查重名、互换、间隔段、冲突及伪装附件。带样式工作簿测试可选依赖为 openpyxl。
+- 独立语义盲测可使用 `python -B examples/qinglan/blind_trial.py 渲染目录 新建隔离目录 题组.json 事实.md`。题组的 `pairs` 为 60 个“上下文|断言”字符串。输出 cases.json 回指 20 个 Word 副本中的段落或单元格。运行 Skill 的模型按独立依据逐组判读，锁定后才揭晓参考答案。题组及答案分开保管，禁止将反例纳入成品。
+- 真实客户稿处理范围见[浮动图、内嵌表格与重复对象](../../software-docs/references/attachments.md)。
