@@ -53,7 +53,7 @@ FUNCTIONS = [
         "帧校验",
         "U02",
         "IF01",
-        "收到六位大写十六进制帧，标识57",
+        "六位大写十六进制帧，标识57",
         "只接收1至5000克，错格式、标识或量程报 FRAME，不新增记录",
         "核五种异常及空记录集",
     ),
@@ -533,10 +533,15 @@ def plan_for(code, log):
         for n, (sysid, sw, v) in enumerate(allocation(), 1):
             name, unit, interface, inputs, outputs, _ = FUNCTIONS[n - 1]
             items["3.2"][f"r{n}"] = (sysid if a == "F" else sw) + " " + name
+            trigger = (
+                "经 IF02 输入采样参数，生成 IF01 帧。采样参数为"
+                if n == 1
+                else f"{interface} 的输入条件为"
+            )
             body[f"3.2.r{n}"] = (
                 f"{sysid}　{v}分配至 {sw}。"
                 if a == "F"
-                else f"{sw} 源自 {sysid}。{interface} 的正常输入为{inputs}。{unit} 应{outputs}。"
+                else f"{sw} 源自 {sysid}。{trigger}{inputs}。{unit} 应{outputs}。"
             ) + f"用 TC{n:02} 验证。"
     elif a in "GI":
         items["3"] = INTERFACES
@@ -590,6 +595,8 @@ def plan_for(code, log):
     if UPDATED:
         # Migrate only controlled sample text, before the three-way merge.
         replacements = {
+            "首次形成 BL01，未设置历史发布版。": f"本轮由 V1.{EDITION - 1} 升至 {VERSION}，归档基线为 {BASE}。",
+            "本版没有前驱产品，未迁移旧库。": f"本版继承 V1.{EDITION - 1} 的库模式，演练从空目录开始，未迁移旧库。",
             "首版没有可比较的上一版。": "版本差异见 3.3。",
             "这是首个演练版本": "这是修订后的演练版本",
             "本次为首版": "本次沿用原库模式",

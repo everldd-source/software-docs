@@ -139,7 +139,13 @@ def records(log):
             key,
             sw,
             "criterion",
-            prefix=f"{sw} 源自 {sysid}。{iface} 的正常输入为{inputs}。{unit} 应",
+            prefix=f"{sw} 源自 {sysid}。"
+            + (
+                "经 IF02 输入采样参数，生成 IF01 帧。采样参数为"
+                if sw == "SW01"
+                else f"{iface} 的输入条件为"
+            )
+            + f"{inputs}。{unit} 应",
             suffix=f"。用 {case} 验证。",
         )
         bind("STD", f"4.t.c{i}.4", sw, "criterion", suffix="。以步骤表中逐行结果为准。")
