@@ -8,7 +8,7 @@ from docx import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "software-docs/scripts"))
 from baseline import require, sha
-from discovery import discover, pairs
+from discovery import discover, features, pairs, semantic
 from reading import collect
 
 
@@ -21,7 +21,7 @@ def read(path):
     return json.loads(path.read_text("utf-8-sig"))
 
 
-def prepare(work, folder, ref, lines):
+def prepare(work, folder, ref, lines, model=None):
     phrases = lines.read_text("utf-8-sig").splitlines()
     files = sorted(folder.glob("*.docx"))
     require(
@@ -48,6 +48,8 @@ def prepare(work, folder, ref, lines):
     packet = collect(dest, ref)
     save(work / "packet.json", packet)
     save(work / "shortlist.json", discover(packet))
+    if model:
+        save(work / "vectors.json", semantic(packet, model))
     baseline = {row["text"] for row in collect(folder, ref)["items"].values()}
     delta = {
         i: r["text"] for i, r in packet["items"].items() if r["text"] not in baseline
@@ -63,7 +65,10 @@ def prepare(work, folder, ref, lines):
 def lock(work, topics):
     p = read(work / "packet.json")
     groups = read(topics)
-    proposed = pairs(p, groups)
+    vector = work / "vectors.json"
+    proposed = pairs(p, groups, read(vector) if vector.exists() else None)
+    if vector.exists():
+        proposed["vectors_sha256"] = sha(vector)
     sample = read(work / "sample.json")
     require(sample["batch"] == p["batch"], "样本批次不一致")
     proposed["sample"] = sample
@@ -129,6 +134,17 @@ def score(work, lines, key, expected_hash):
         for r in rows
         if r["id"] in numbers
     }
+    dense = set()
+    if "vectors_sha256" in locked:
+        vector = work / "vectors.json"
+        require(sha(vector) == locked["vectors_sha256"], "语义候选已变化")
+        dense = {
+            pair(i, r["id"])
+            for i, rows in read(vector)["candidates"].items()
+            if i in numbers
+            for r in rows
+            if r["id"] in numbers
+        }
     proposed = {pair(*r["ids"]) for r in locked["pairs"]}
     found = {pair(*r["ids"]) for r in locked["pairs"] if r["conflict"]}
     labels = key.read_text("utf-8-sig").strip().split(",")
@@ -146,10 +162,21 @@ def score(work, lines, key, expected_hash):
     )
     positive = {v[:-1] for v in labels if v.endswith("B")}
 
+    bigrams = [{w for w in features(t) if len(w) == 2} for t in texts]
+
+    def low(edge):
+        i, j = (int(x) - 1 for x in edge.split("-"))
+        a, b = bigrams[i], bigrams[j]
+        return bool(a | b) and 10 * len(a & b) <= len(a | b)
+
+    hard = {v for v in related if low(v)}
+
     def metrics(edges):
         return {
             "count": len(edges),
             "hit": len(edges & related),
+            "low_related": len(edges & hard),
+            "low_conflicts": len(edges & hard & positive),
             "missing": sorted(related - edges),
             "conflicts": len(edges & positive),
             "missed_conflicts": sorted(positive - edges),
@@ -161,12 +188,19 @@ def score(work, lines, key, expected_hash):
         "positive": len(positive),
         "shortlist": metrics(ranked),
         "topics": metrics(proposed),
-        "union": metrics(proposed | ranked),
+        "union": metrics(proposed | ranked | dense),
+        "low_related": sorted(hard),
+        "low_conflicts": sorted(hard & positive),
+        "low_correct": len(found & hard & positive),
+        "low_false_alarm": sorted(v for v in found - positive if low(v)),
         "correct": len(positive & found),
         "false_alarm": sorted(found - positive),
         "missed": sorted(positive - found),
         "locked": expected_hash,
     }
+    if "vectors_sha256" in locked:
+        result["semantic"] = metrics(dense)
+        result["hybrid"] = metrics(dense | ranked)
     save(work / "score.json", result)
     print(result)
 

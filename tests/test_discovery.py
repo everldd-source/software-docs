@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "software-docs/scripts"))
-from discovery import discover, pairs
+from discovery import discover, pairs, semantic
 from forms import digest
 
 
@@ -53,6 +53,40 @@ class Discovery(unittest.TestCase):
         self.p["items"]["0"]["text"] = "已修订"
         with self.assertRaises(ValueError):
             discover(self.p)
+
+    def test_new_passages_get_an_extra_search_without_displacing_old_hits(self):
+        from unittest.mock import patch
+
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("optional semantic dependencies unavailable")
+        current = {"items": self.p["items"], "files": dict.fromkeys("ABC")}
+        previous = {
+            "items": {i: current["items"][i] for i in "024"},
+            "files": current["files"],
+        }
+        for obj in (current, previous):
+            obj["batch"] = digest(obj)
+        vectors = np.array([[0, 1], [1, 0], [1, 0], [0, 1], [0, -1]])
+        with patch("discovery.encode", return_value=(vectors, [3])):
+            base = semantic(current, None, 1)
+            extra = semantic(current, None, 1, previous=previous)
+            self.assertEqual(base["candidates"], extra["candidates"])
+            self.assertEqual(extra["truncated"], ["3"])
+            self.assertEqual(
+                extra["change_candidates"]["1"], [{"id": "3", "score": 0.0}]
+            )
+            groups = {"batch": current["batch"], "topics": [], "singletons": ["3"]}
+            self.assertNotIn(("1", "3"), pairs(current, groups, base)["review_queue"])
+            self.assertIn(
+                ("1", "3"), pairs(current, groups, extra)["review_singletons"]
+            )
+            previous.pop("batch")
+            previous["files"] = {"X": None}
+            previous["batch"] = digest(previous)
+            with self.assertRaisesRegex(ValueError, "文件集"):
+                semantic(current, None, 1, previous=previous)
 
     def test_reordered_blind_lines_invalidate_score(self):
         import tempfile
