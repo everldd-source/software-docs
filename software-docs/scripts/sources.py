@@ -1,0 +1,129 @@
+"""Static inventory of explicitly selected files. Never import or execute the target."""
+
+import ast
+import hashlib
+import re
+from pathlib import Path
+
+from baseline import local, require
+
+
+def python_symbols(data):
+    tree = ast.parse(data)
+
+    def walk(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = prefix + child.name
+                yield name, child.lineno, child.end_lineno, ast.dump(child)
+                yield from walk(child, name + ".")
+            else:
+                yield from walk(child, prefix)
+
+    yield from walk(tree, "")
+
+
+def cpp_symbols(data):
+    try:
+        import tree_sitter_cpp
+        from tree_sitter import Language, Parser
+    except ImportError as exc:
+        raise ValueError(
+            "C++ 分析需安装 tree-sitter 0.25 和 tree-sitter-cpp 0.23"
+        ) from exc
+    # Keep byte offsets when hiding Qt annotations from the C++ grammar.
+    source = re.sub(
+        rb"\b(?:Q_OBJECT|Q_INVOKABLE|Q_SIGNAL|Q_SLOT|Q_SLOTS|slots)\b",
+        lambda m: b" " * len(m[0]),
+        data,
+    )
+    source = re.sub(
+        rb"\b(?:signals|Q_SIGNALS)(?=\s*:)",
+        lambda m: b"public".ljust(len(m[0])),
+        source,
+    )
+    tree = Parser(Language(tree_sitter_cpp.language())).parse(source)
+
+    def walk(node, prefix):
+        if node.type in ("namespace_definition", "class_specifier", "struct_specifier"):
+            name = node.child_by_field_name("name")
+            if name:
+                prefix += name.text.decode() + "::"
+        if node.type in ("function_definition", "field_declaration", "declaration"):
+            decl = node.child_by_field_name("declarator")
+            while decl and decl.type != "function_declarator":
+                decl = decl.child_by_field_name("declarator")
+            if decl:
+                yield (
+                    prefix + decl.text.decode(),
+                    node.start_point.row + 1,
+                    node.end_point.row + 1,
+                    data[node.start_byte : node.end_byte],
+                )
+                return
+        for child in node.named_children:
+            yield from walk(child, prefix)
+
+    return list(walk(tree.root_node, "")), tree.root_node.has_error
+
+
+def inventory(root, names):
+    result = {}
+    for name in names:
+        p = local(Path(root), name)
+        data = p.read_bytes()
+        symbols = {}
+        partial = False
+        if p.suffix.lower() == ".py":
+            items = python_symbols(data)
+        elif p.suffix.lower() in {".h", ".hpp", ".cpp", ".cc", ".cxx", ".c"}:
+            items, partial = cpp_symbols(data)
+        else:
+            items = []
+        for uid, a, b, value in items:
+            if uid in symbols:
+                partial = True
+                continue
+            raw = value.encode() if isinstance(value, str) else value
+            symbols[uid] = {"lines": [a, b], "sha256": hashlib.sha256(raw).hexdigest()}
+        require(name not in result, "重复文件 " + name)
+        result[name] = {
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "symbols": symbols,
+            "partial": partial,
+        }
+    return result
+
+
+def changed(before, after, bindings):
+    """Bindings are confirmed by humans. Do not infer requirements from names."""
+    changes = []
+    for file in sorted(before.keys() | after.keys()):
+        old, new = before.get(file, {}), after.get(file, {})
+        if old == new:
+            continue
+        a, b = old.get("symbols", {}), new.get("symbols", {})
+        delta = {
+            s
+            for s in a.keys() | b.keys()
+            if a.get(s, {}).get("sha256") != b.get(s, {}).get("sha256")
+        }
+        uncertain = not delta or any(x.get("partial") for x in (old, new))
+        sections = set()
+        matched = set()
+        for row in bindings:
+            if row["file"] == file and (
+                uncertain or not row.get("symbol") or row["symbol"] in delta
+            ):
+                sections.update(row["sections"])
+                if row.get("symbol"):
+                    matched.add(row["symbol"])
+        changes.append(
+            {
+                "file": file,
+                "symbols": sorted(delta),
+                "review": sorted(sections),
+                "review_file": uncertain or not sections or bool(delta - matched),
+            }
+        )
+    return changes

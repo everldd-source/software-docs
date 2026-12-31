@@ -156,6 +156,68 @@ def changes(a, b):
     ]
 
 
+def keyed_table(text):
+    """A single flat table with stable IDs, preserving surrounding Markdown."""
+    lines = text.splitlines()
+    indexes = [
+        i for i, line in enumerate(lines) if line.startswith("|") and line.endswith("|")
+    ]
+    if len(indexes) < 2 or indexes != list(range(indexes[0], indexes[-1] + 1)):
+        return None
+    rows = [[cell.strip() for cell in lines[i][1:-1].split("|")] for i in indexes]
+    header = rows[0]
+    if (
+        header[0] not in ("ID", "编号", "标识", "需求编号", "用例编号")
+        or len(header) < 2
+    ):
+        return None
+    if not all(header) or len(set(header)) != len(header):
+        return None
+    by_id = {}
+    for i, row in zip(indexes[1:], rows[1:]):
+        if re.fullmatch(r"[| :\-]+", lines[i]):
+            if i != indexes[1]:
+                return None
+            continue
+        if len(row) != len(header) or not row[0] or row[0] in by_id:
+            return None
+        by_id[row[0]] = (i, row)
+    if not by_id:
+        return None
+    return lines, header, by_id
+
+
+def merge_table(old, human, fresh):
+    tables = [keyed_table(t) for t in (old, human, fresh)]
+    if not all(tables):
+        return None
+    (base, head, rows), (manual, h, changes_by_id), (generated, g, updated) = tables
+    if (
+        head != h
+        or head != g
+        or rows.keys() != changes_by_id.keys()
+        or rows.keys() != updated.keys()
+    ):
+        return None
+    # User edits outside the table are not discarded to resolve a cell change.
+    if [s for s in base if not s.startswith("|")] != [
+        s for s in manual if not s.startswith("|")
+    ]:
+        return None
+    if list(rows) != list(changes_by_id):
+        return None
+    for uid, (_, before) in rows.items():
+        i, now = updated[uid]
+        _, edited = changes_by_id[uid]
+        for j, original in enumerate(before):
+            if edited[j] != original:
+                if now[j] not in (original, edited[j]):
+                    return None
+                now[j] = edited[j]
+        generated[i] = "|" + "|".join(now) + "|"
+    return "\n".join(generated)
+
+
 def merge(old, human, fresh):
     """Human is cumulative. Preserve deletions across successive generations."""
     a, b, c = map(blocks, (old, human, fresh))
@@ -175,6 +237,16 @@ def merge(old, human, fresh):
             conflicts.append(key)
             value = y
         else:
+            if any(
+                "|" in v and any(s.startswith("|") for s in v.splitlines())
+                for v in (x, y, z)
+            ):
+                value = merge_table(x, y, z)
+                if value is None:
+                    conflicts.append(key)
+                    value = y
+                result[key] = value
+                continue
             base = x.splitlines()
             left, right = changes(base, y.splitlines()), changes(base, z.splitlines())
             if any(

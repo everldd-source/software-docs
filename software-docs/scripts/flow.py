@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from clauses import header
@@ -20,7 +21,19 @@ from forms import (
     write,
     xml_parts,
 )
-from rules import PACK, audit, blocks, draft, guide, impact, inspect_doc, merge, outline
+from rules import (
+    PACK,
+    audit,
+    blocks,
+    draft,
+    guide,
+    impact,
+    inspect_doc,
+    keyed_table,
+    merge,
+    outline,
+)
+from sources import changed, inventory
 from word import generate, sample_styles
 
 
@@ -33,7 +46,7 @@ def create(path, data):
         stream.write(data)
 
 
-def view(path, keys):
+def view(path, keys, *, simple_tables=False, captions=False):
     """Extract plain paragraphs by bookmark. Unknown regions are never overwritten."""
     doc = Document(path)
     names = {"SD" + digest(k)[:28]: k for k in keys}
@@ -58,29 +71,75 @@ def view(path, keys):
                 current = marks[0]
                 sections[current] = [p.text, []]
             elif current:
-                if node.xpath(
+                if captions and p.style.name == "Caption":
+                    sections[current][1].append(p.text)
+                elif node.xpath(
                     ".//w:drawing|.//w:fldChar|.//w:object|.//w:sdt|.//w:hyperlink"
                 ):
                     sections[current][1].append(None)
                 elif p.text:
                     sections[current][1].append(p.text)
         elif current and node.tag == qn("w:tbl"):
+            if simple_tables and node.xpath(
+                ".//w:vMerge|.//w:gridSpan|.//w:tbl|.//w:drawing|.//w:object|.//w:fldChar|.//w:sdt|.//w:hyperlink|.//w:tc[w:p[2]]"
+            ):
+                sections[current][1].append(None)
+                continue
             t = Table(node, doc)
             sections[current][1].append([[c.text for c in row.cells] for row in t.rows])
     return sections, notes
 
 
+def recover_table(block, original, edited):
+    parsed = keyed_table(block)
+    if not parsed or len(original) != len(edited):
+        return None
+    lines, header, by_id = parsed
+    before = [v for v in original if isinstance(v, list)]
+    after = [v for v in edited if isinstance(v, list)]
+    if len(before) != 1 or len(after) != 1 or any(v is None for v in original + edited):
+        return None
+    outside = [s for s in lines[1:] if s.strip() and not s.startswith("|")]
+    if outside != [v for v in original if isinstance(v, str)] or outside != [
+        v for v in edited if isinstance(v, str)
+    ]:
+        return None
+    if original.index(before[0]) != edited.index(after[0]):
+        return None
+    if before[0] != [header] + [r for _, r in by_id.values()] or after[0][0] != header:
+        return None
+    if [row[0] for row in after[0][1:]] != list(by_id):
+        return None
+    for row in after[0][1:]:
+        if len(row) != len(header) or any(
+            re.search(r"[|\n\r]|<!--|\[\[|\{\{", c) or c != c.strip() for c in row
+        ):
+            return None
+        i, prev = by_id[row[0]]
+        if row != prev:
+            lines[i] = "|" + "|".join(row) + "|"
+    return "\n".join(lines)
+
+
 def recover(md, original, edited, out):
     source = blocks(text(md))
-    a, _ = view(original, source)
-    b, notes = view(edited, source)
+    a, _ = view(original, source, simple_tables=True)
+    b, notes = view(edited, source, simple_tables=True)
     if list(a) != list(source) or list(b) != list(a):
         raise ValueError("标题定位变化，保留原稿，按对应关系人工复核")
     pending = []
     for key, (title, values) in a.items():
         head, *body = source[key].splitlines()
         if any(not isinstance(v, str) for v in values + b[key][1]):
-            pending.append(key)
+            update = (
+                recover_table(source[key], values, b[key][1])
+                if title == b[key][0] and head.endswith(" " + title)
+                else None
+            )
+            if update is None:
+                pending.append(key)
+            else:
+                source[key] = update
             continue
         if [x for x in body if x.strip()] != values or not head.endswith(" " + title):
             raise ValueError("原 Word 与 Markdown 基线不匹配 " + key)
@@ -97,8 +156,37 @@ def recover(md, original, edited, out):
     return {
         "review_original_objects": pending,
         "comments": notes,
-        "scope": "仅正文纯文本，样式、页眉页脚和复杂对象另核",
+        "scope": "正文纯文本和单个唯一编号平表，样式、页眉页脚及复杂对象另核",
     }
+
+
+def bind_fields(plan, db):
+    """Only confirmed scalar text explicitly linked to the block may be substituted."""
+    body = {}
+    for key, text_value in plan.get("body", {}).items():
+
+        def field(match, block=key):
+            uid = match[1]
+            if uid not in plan["links"].get(block, []):
+                raise ValueError("字段未挂接至本章 " + uid)
+            fact = db["facts"][uid]
+            value = fact["value"]
+            if (
+                fact["status"] != "已确认"
+                or fact.get("conflict")
+                or not value.strip()
+                or (fact.get("kind") == "result" and not fact.get("evidence"))
+            ):
+                raise ValueError("绑定字段未核实 " + uid)
+            if re.search(r"[|\n\r]|<!--|\[\[|\{\{|!\[", value):
+                raise ValueError("绑定值须为单行纯文本 " + uid)
+            return value
+
+        result = re.sub(r"\{\{fact:([a-zA-Z0-9_-]+)\}\}", field, text_value)
+        if "{{fact:" in result:
+            raise ValueError("字段表达式无效 " + key)
+        body[key] = result
+    return {**plan, "body": body}
 
 
 def validate_plan(p, db):
@@ -156,6 +244,8 @@ def main():
     subs = parser.add_subparsers(dest="command", required=True)
     for cmd, fields in {
         "catalog": "",
+        "inventory": "root files+",
+        "changed": "before after mapping",
         "guide": "code",
         "form": "db out",
         "sync": "db form",
@@ -188,6 +278,10 @@ def main():
     cmd = a.command
     if cmd == "guide":
         return guide(a.code, read(a.plan) if a.plan else {}, a.pack)
+    if cmd == "inventory":
+        return inventory(Path(a.root), a.files)
+    if cmd == "changed":
+        return changed(read(a.before), read(a.after), read(a.mapping)["code"])
     if cmd == "catalog":
         pack = read(a.pack)
         return {
@@ -202,8 +296,9 @@ def main():
         return impact(a.before, a.after, a.plans)
     if cmd == "draft":
         plan = read(a.plan)
-        pending = validate_plan(plan, library(a.db))
-        md = draft(a.code, plan, a.pack)
+        db = library(a.db)
+        pending = validate_plan(plan, db)
+        md = draft(a.code, bind_fields(plan, db), a.pack)
         create(a.out, md)
         return {"pending_sources": pending, "placeholders": md.count("【待补】")}
     if cmd == "merge":
