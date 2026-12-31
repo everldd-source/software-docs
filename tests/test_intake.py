@@ -31,6 +31,20 @@ class Intake(unittest.TestCase):
             "extracts": {"REQ": {"file": "brief.txt", "lines": [1, 1], "name": "数量"}},
         }
 
+    def test_word_inherited_styles(self):
+        from docx.oxml.ns import qn
+        from word import blank, sample_styles
+
+        doc = blank({"font": "微软雅黑", "heading": "微软雅黑", "size": 11})
+        for name, key in [("Heading 1", "rFonts"), ("Normal", "sz")]:
+            props = doc.styles[name].element.rPr
+            props.remove(props.find(qn("w:" + key)))
+        path = self.d / "inherited.docx"
+        doc.save(path)
+        styles = sample_styles(path)
+        self.assertEqual(styles["heading"], "微软雅黑")
+        self.assertEqual(styles["size"], 11)
+
     def test_incremental(self):
         first = self.d / "one"
         result = prepare(self.src, self.spec, first)
@@ -85,6 +99,25 @@ class Intake(unittest.TestCase):
         self.spec["extracts"]["REQ"]["file"] = "../other.txt"
         with self.assertRaisesRegex(ValueError, "工作区"):
             prepare(self.src, self.spec, self.d / "bad")
+
+    def test_word_resaved_caption(self):
+        from docx import Document
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from flow import view
+        from word import bookmark
+
+        doc = Document()
+        bookmark(doc.add_heading("说明", 1), "3")
+        p = doc.add_paragraph("图", "Caption")
+        fld = OxmlElement("w:fldSimple")
+        fld.set(qn("w:instr"), r" STYLEREF 1 \s ")
+        p._p.append(fld)
+        fld.append(p.add_run("3")._r)
+        p.add_run("-1　说明")
+        path = self.d / "caption.docx"
+        doc.save(path)
+        self.assertEqual(view(path, ["3"], captions=True)[0]["3"][1], ["图3-1　说明"])
 
     def test_simultaneous_module_change(self):
         before = inventory(self.src, ["tool.py"])

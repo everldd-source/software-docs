@@ -74,7 +74,13 @@ def view(path, keys, *, simple_tables=False, captions=False):
                 if simple_tables and node.xpath(".//m:oMath|.//w:pict"):
                     sections[current][1].append(None)
                 elif captions and p.style.name == "Caption":
-                    caption = p.text
+                    # Word may serialize STYLEREF as a simple field on the second save.
+                    # Paragraph.text skips its cached chapter number.
+                    caption = (
+                        "".join(node.xpath(".//w:t/text()"))
+                        if node.xpath("./w:fldSimple")
+                        else p.text
+                    )
                     if simple_tables and "SEQ 表" in "".join(
                         node.xpath(".//w:instrText/text()")
                     ):

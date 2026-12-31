@@ -369,9 +369,23 @@ def sample_styles(path):
         f = st.element.xpath("./w:rPr/w:rFonts")
         if f and f[0].get(qn("w:eastAsia")):
             result[key] = f[0].get(qn("w:eastAsia"))
+        elif (
+            not f
+            and role == "Heading 1"
+            and st.base_style is not None
+            and st.base_style.name == "Normal"
+            and "font" in result
+        ):
+            result[key] = result["font"]
         if role == "Normal":
             if st.font.size:
                 result["size"] = st.font.size.pt
+            else:
+                defaults = doc.styles.element.xpath(
+                    "./w:docDefaults/w:rPrDefault/w:rPr/w:sz/@w:val"
+                )
+                if defaults:
+                    result["size"] = int(defaults[0]) / 2
             if st.font.name:
                 result["latin"] = st.font.name
             spacing = st.paragraph_format.line_spacing
