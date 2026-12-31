@@ -13,7 +13,9 @@ from docx import Document
 from docx.oxml.ns import qn
 from flow import bind_fields, view
 from forms import read
+from objects import observed
 from rules import PACK, blocks, draft, outline
+from semantics import audit_prose, statements
 from sources import inventory
 
 
@@ -229,6 +231,11 @@ def batch(manifest_path, pack=PACK):
     values = document_values(model, results)
     bound = set()
     verified = set()
+    prose = {}
+    policies = ledger.get("semantics", [])
+    objects = ledger.get("objects", {})
+    if objects:
+        require(set(objects) == set(wanted), "人工对象预期文种缺失")
     issues = []
     pending = []
     reports = {}
@@ -251,6 +258,12 @@ def batch(manifest_path, pack=PACK):
         order = outline(code, plan, pack)
         sections, _ = view(docx, [key for _, key, _, _ in order], captions=True)
         compare_body(code, plan, facts, pack, sections, errors, pending)
+        if policies:
+            prose[code] = list(statements(docx, plan["links"]))
+        if objects:
+            scope = "/".join((manifest["project"], manifest["client"], code))
+            if observed(Document(docx), scope) != objects[code]:
+                errors.append("人工对象或媒体与已确认稿不一致")
         if ref["layout"] == "native":
             errors.extend(native_layout(docx, pdf, order))
         elif ref["layout"] == "customer":
@@ -332,6 +345,9 @@ def batch(manifest_path, pack=PACK):
             code, _, key = point.partition("/")
             if key not in active.get(code, set()):
                 issues.append("源码关联章节不存在 " + point)
+    findings, conflicts, review = audit_prose(policies, prose, results)
+    issues.extend(conflicts)
+    pending.extend(review)
     verify_inputs(root, manifest)
     require(stamp == sha(path), "批次清单发生变化")
     for code, report in reports.items():
@@ -342,6 +358,7 @@ def batch(manifest_path, pack=PACK):
     return {
         "batch": manifest["batch"],
         "manifest_sha256": stamp,
+        **({"semantics": findings} if policies else {}),
         "documents": reports,
         "relations": relations,
         "locations": locations,
