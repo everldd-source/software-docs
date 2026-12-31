@@ -74,12 +74,16 @@ def inventory(root, names):
         data = p.read_bytes()
         symbols = {}
         partial = False
-        if p.suffix.lower() == ".py":
-            items = python_symbols(data)
-        elif p.suffix.lower() in {".h", ".hpp", ".cpp", ".cc", ".cxx", ".c"}:
-            items, partial = cpp_symbols(data)
-        else:
-            items = []
+        state = "parsed"
+        try:
+            if p.suffix.lower() == ".py":
+                items = list(python_symbols(data))
+            elif p.suffix.lower() in {".h", ".hpp", ".cpp", ".cc", ".cxx", ".c"}:
+                items, partial = cpp_symbols(data)
+            else:
+                state, items = "unsupported", []
+        except (SyntaxError, UnicodeError, RecursionError):
+            state, items = "failed", []
         for uid, a, b, value in items:
             if uid in symbols:
                 partial = True
@@ -90,7 +94,8 @@ def inventory(root, names):
         result[name] = {
             "sha256": hashlib.sha256(data).hexdigest(),
             "symbols": symbols,
-            "partial": partial,
+            "partial": partial or state != "parsed",
+            "analysis": "partial" if partial else state,
         }
     return result
 
@@ -108,7 +113,12 @@ def changed(before, after, bindings):
             for s in a.keys() | b.keys()
             if a.get(s, {}).get("sha256") != b.get(s, {}).get("sha256")
         }
-        uncertain = not delta or any(x.get("partial") for x in (old, new))
+        # A changed function can coincide with a change outside every symbol.
+        uncertain = (
+            old.get("sha256") != new.get("sha256")
+            or not delta
+            or any(x.get("partial") for x in (old, new))
+        )
         sections = set()
         matched = set()
         for row in bindings:

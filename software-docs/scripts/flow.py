@@ -279,6 +279,7 @@ def main():
     for cmd, fields in {
         "catalog": "",
         "inventory": "root files+",
+        "intake": "root selection out",
         "changed": "before after mapping",
         "guide": "code",
         "form": "db out",
@@ -303,6 +304,8 @@ def main():
             sp.add_argument(
                 field.rstrip("+"), **({"nargs": "+"} if field.endswith("+") else {})
             )
+        if cmd == "intake":
+            sp.add_argument("--previous")
         if cmd == "unmarked":
             sp.add_argument("--decision")
         if cmd == "guide":
@@ -318,6 +321,10 @@ def main():
     cmd = a.command
     if cmd == "guide":
         return guide(a.code, read(a.plan) if a.plan else {}, a.pack)
+    if cmd == "intake":
+        from intake import prepare
+
+        return prepare(Path(a.root), read(a.selection), Path(a.out), a.previous)
     if cmd == "inventory":
         return inventory(Path(a.root), a.files)
     if cmd == "changed":
@@ -338,6 +345,10 @@ def main():
         plan = read(a.plan)
         db = library(a.db)
         pending = validate_plan(plan, db)
+        if "intake" in db:
+            from intake import unresolved
+
+            pending = sorted(set(pending) | set(unresolved(db)))
         md = draft(a.code, bind_fields(plan, db), a.pack)
         create(a.out, md)
         return {"pending_sources": pending, "placeholders": md.count("【待补】")}

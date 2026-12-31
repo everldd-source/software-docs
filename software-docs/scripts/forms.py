@@ -17,6 +17,7 @@ from lxml import etree
 STATES = ["待确认", "已确认", "需核实", "不适用", "建议删除"]
 ALL = ["逐项处理", "确认其余未变项"]
 RECONFIRM = "修改并确认"
+ACCEPT_SOURCE = "采用新版依据"
 NS = {"w": qn("w:p").split("}")[0][1:]}
 PENDING = ".//w:ins|.//w:del|.//w:moveFrom|.//w:moveTo|.//w:cellDel|.//w:cellIns"
 
@@ -107,6 +108,25 @@ def control(p, key, text, choices=None, locked=False):
     p._p.append(s)
 
 
+def proposal_label(row):
+    proposed = row.get("proposed")
+    if not proposed:
+        return ""
+    if "reason" in proposed:
+        return "\n" + proposed["reason"]
+    return "\n新版依据 " + proposed["source"] + "\n" + proposed["value"]
+
+
+def can_accept(row):
+    new = row.get("proposed", {})
+    return bool(
+        new.get("value")
+        and not new.get("conflict")
+        and new["scope"] == row["scope"]
+        and new["kind"] == row["kind"]
+    )
+
+
 def export_form(dbfile, out, mode):
     import word
 
@@ -138,7 +158,13 @@ def export_form(dbfile, out, mode):
             doc,
             [["信息项与依据", "内容", "确认结果", "修改意见"]]
             + [
-                [r["name"] + "\n" + k + "\n" + r["source"], "", "", ""] for k, r in rows
+                [
+                    r["name"] + "\n" + k + "\n" + r["source"] + proposal_label(r),
+                    "",
+                    "",
+                    "",
+                ]
+                for k, r in rows
             ],
             [28, 34, 17, 21],
         )
@@ -146,7 +172,13 @@ def export_form(dbfile, out, mode):
             for j, (kind, text, opts) in enumerate(
                 [
                     ("v:", row["value"], None),
-                    ("s:", row["status"], STATES + [RECONFIRM]),
+                    (
+                        "s:",
+                        row["status"],
+                        STATES
+                        + [RECONFIRM]
+                        + ([ACCEPT_SOURCE] if can_accept(row) else []),
+                    ),
                     ("n:", "", None),
                 ],
                 1,
@@ -176,6 +208,26 @@ def xml_parts(path):
 
 def import_form(dbfile, form, apply=False):
     db = library(dbfile)
+    from attachments import bounds, xml
+
+    with ZipFile(form) as z:
+        bounds(z, 2048, 128 * 1024 * 1024)
+        for name in z.namelist():
+            lower = name.lower()
+            if lower.endswith((".xml", ".rels")):
+                part = xml(z.read(name))
+                if lower.endswith(".rels") and any(
+                    r.get("TargetMode", "Internal") != "Internal" for r in part
+                ):
+                    raise ValueError("确认表包含外链，请保留原件并提供无外链副本")
+                if lower == "[content_types].xml" and any(
+                    "macroenabled" in r.get("ContentType", "").lower() for r in part
+                ):
+                    raise ValueError("确认表包含宏，请保留原件并提供普通副本")
+            elif lower.endswith(".bin") or lower.startswith(
+                ("word/embeddings/", "word/activex/")
+            ):
+                raise ValueError("确认表含附件或活动部件，请另行核对")
     batch = Document(form).core_properties.identifier
     if not re.fullmatch("[0-9a-f]{32}", batch):
         raise ValueError("没有可信批次")
@@ -183,6 +235,7 @@ def import_form(dbfile, form, apply=False):
     if any(base[k] != db[k] for k in ("project", "client")) or base["batch"] != batch:
         raise ValueError("项目、客户或批次不符")
     fields, notes, actions, problems = {}, [], [], []
+    labels = {}
     for name, root in xml_parts(form):
         if root.xpath(PENDING, namespaces=NS):
             raise ValueError("存在未决修订，请保留原件并另存处理后的副本")
@@ -197,6 +250,10 @@ def import_form(dbfile, form, apply=False):
             key = tag.get(qn("w:val"))
             if key in fields:
                 raise ValueError("标识重复 " + key)
+            if key.startswith("s:"):
+                labels[key[2:]] = "".join(
+                    s.xpath("ancestor::w:tr[1]/w:tc[1]//w:t/text()", namespaces=NS)
+                )
             data = s.find("w:sdtContent", NS)
             fields[key] = "".join(
                 (e.text or "") if e.tag == qn("w:t") else "\n"
@@ -244,6 +301,21 @@ def import_form(dbfile, form, apply=False):
         ):
             problems.append([k, "基线或版本已变化"])
             continue
+        if status == ACCEPT_SOURCE:
+            expected = old["name"] + k + old["source"] + proposal_label(old)
+            if (
+                edited
+                or not can_accept(old)
+                or row != old
+                or row["scope"] != db["client"]
+                or labels.get(k) != expected.replace("\n", "").replace("\r", "")
+            ):
+                problems.append([k, "新版依据不可直接采用，请核对原件并重新取证"])
+                continue
+            value = old["proposed"]["value"]
+            row = dict(old["proposed"])
+            db["facts"][k] = row
+            status = "已确认"
         renewed = status == RECONFIRM
         if renewed:
             status = "已确认"
@@ -269,7 +341,14 @@ def import_form(dbfile, form, apply=False):
         if row.get("kind") == "result" and not row.get("evidence"):
             problems.append([k, "实测结果缺证据"])
             continue
-        actions.append([k, row["value"], value, status])
+        actions.append(
+            [
+                k,
+                old["value"] if fields["s:" + k] == ACCEPT_SOURCE else row["value"],
+                value,
+                status,
+            ]
+        )
         row.update(value=value, status=status, confirmed_by_form=batch)
         journal[k] = {"seen": prev.get("seen", []) + [sig], "after": digest(row)}
     if apply and actions:

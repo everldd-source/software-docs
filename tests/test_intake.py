@@ -1,0 +1,101 @@
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "software-docs/scripts"))
+from forms import library, write
+from intake import prepare
+from sources import changed, inventory
+
+
+class Intake(unittest.TestCase):
+    def setUp(self):
+        folder = root / "build/tests"
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = TemporaryDirectory(dir=folder)
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.src = self.d / "src"
+        self.src.mkdir()
+        self.f = self.src / "tool.py"
+        self.f.write_text("raise RuntimeError()\nLIMIT=1\ndef run():return 1")
+        self.req = self.src / "brief.txt"
+        self.req.write_text("require one", encoding="utf8")
+        self.spec = {
+            "project": "App",
+            "client": "Example",
+            "version": "1",
+            "files": {"tool.py": ["run"]},
+            "extracts": {"REQ": {"file": "brief.txt", "lines": [1, 1], "name": "数量"}},
+        }
+
+    def test_incremental(self):
+        first = self.d / "one"
+        result = prepare(self.src, self.spec, first)
+        self.assertEqual(result["count"], 2)
+        path = first / "facts.yaml"
+        db = library(path)
+        db["facts"]["REQ"].update(value="人工限定数量", status="已确认")
+        write(path, db, replace=True)
+        self.req.write_text("require two", encoding="utf8")
+        self.f.write_text("LIMIT=2\ndef run():return 2")
+        self.spec.update(version="2")
+        prepare(self.src, self.spec, self.d / "next", path)
+        rows = library(self.d / "next/facts.yaml")["facts"]
+        self.assertEqual(rows.keys(), db["facts"].keys())
+        self.assertEqual(rows["REQ"]["value"], "人工限定数量")
+        self.assertEqual(rows["REQ"]["proposed"]["value"], "require two")
+        self.assertTrue(all(x["conflict"] for x in rows.values()))
+        from docx import Document
+        from docx.oxml.ns import qn
+        from forms import ACCEPT_SOURCE, import_form
+
+        doc = Document(self.d / "next/项目信息确认表.docx")
+        s = doc._element.xpath("//w:sdt[w:sdtPr/w:tag[@w:val='s:REQ']]")[0]
+        next(s.find(qn("w:sdtContent")).iter(qn("w:t"))).text = ACCEPT_SOURCE
+        doc.save(self.d / "yes.docx")
+        next(
+            t for t in doc._element.iter(qn("w:t")) if t.text == "require two"
+        ).text = "tamper"
+        doc.save(self.d / "no.docx")
+        updated = self.d / "next/facts.yaml"
+        self.assertEqual(import_form(updated, self.d / "no.docx", True)["written"], 0)
+        self.assertEqual(import_form(updated, self.d / "yes.docx", True)["written"], 1)
+        self.assertEqual(import_form(updated, self.d / "yes.docx", True)["written"], 0)
+        self.assertEqual(library(updated)["facts"]["REQ"]["value"], "require two")
+        self.spec["client"] = "other"
+        with self.assertRaisesRegex(ValueError, "归属"):
+            prepare(self.src, self.spec, self.d / "third", path)
+
+    def test_coverage_and_scope(self):
+        for raw, expected in [
+            ("n=1", "parsed"),
+            ("def bad(", "failed"),
+            ("def f():pass\ndef f():pass", "partial"),
+        ]:
+            self.f.write_text(raw)
+            report = inventory(self.src, ["tool.py", "brief.txt"])
+            self.assertEqual(report["tool.py"]["analysis"], expected)
+            self.assertTrue(report["brief.txt"]["partial"])
+        with self.assertRaisesRegex(ValueError, "目录外"):
+            prepare(self.src, self.spec, self.src / "bad")
+        (self.d / "other.txt").write_text("abc")
+        self.spec["extracts"]["REQ"]["file"] = "../other.txt"
+        with self.assertRaisesRegex(ValueError, "工作区"):
+            prepare(self.src, self.spec, self.d / "bad")
+
+    def test_simultaneous_module_change(self):
+        before = inventory(self.src, ["tool.py"])
+        self.f.write_text("LIMIT=2\ndef run():return 2")
+        patch = changed(
+            before,
+            inventory(self.src, ["tool.py"]),
+            [
+                {"file": "tool.py", "symbol": "run", "sections": ["A"]},
+                {"file": "tool.py", "symbol": "other", "sections": ["B"]},
+            ],
+        )
+        self.assertTrue(patch[0]["review_file"])
+        self.assertEqual(patch[0]["review"], ["A", "B"])
