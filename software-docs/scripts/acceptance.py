@@ -358,6 +358,28 @@ def batch(manifest_path, pack=PACK):
     findings, conflicts, review = audit_prose(policies, prose, results)
     issues.extend(conflicts)
     pending.extend(review)
+    reading = {}
+    if "open_review" in files or "reading_source" in manifest:
+        from reading import collect, evaluate
+
+        source_key = manifest["reading_source"]
+        require(source_key in files and "open_review" in files, "缺少开放语义核对材料")
+        packet = collect(
+            root,
+            local(root, files[source_key]["path"]),
+            documents=[row["docx"] for row in docs.values()],
+        )
+        reading = evaluate(packet, read(local(root, files["open_review"]["path"])))
+        for conflict in reading["conflicts"]:
+            issues.append("语义冲突 " + conflict["topic"] + " " + conflict["scope"])
+        if (
+            reading["pending"]
+            or reading["unread"]
+            or reading["unchecked_sources"]
+            or reading["unlinked_documents"]
+            or not reading["linked_sources"]
+        ):
+            pending.append("开放语义存在待核或未覆盖内容")
     verify_inputs(root, manifest)
     require(stamp == sha(path), "批次清单发生变化")
     for code, report in reports.items():
@@ -369,6 +391,7 @@ def batch(manifest_path, pack=PACK):
         "batch": manifest["batch"],
         "manifest_sha256": stamp,
         **({"semantics": findings} if policies else {}),
+        **({"reading": reading} if reading else {}),
         "documents": reports,
         "relations": relations,
         "locations": locations,
