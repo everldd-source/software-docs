@@ -6,6 +6,7 @@ import re
 import sys
 from pathlib import Path
 
+import qualify
 from content import TEXT
 from qualify import CASES, ROOT, VARIANTS, sha
 
@@ -22,11 +23,20 @@ from word import add_body, blank, font, front, save
 PACKET = read(PACK)["documents"]
 PROJECT = "青岚档案盒称重登记系统"
 MISSING = CASES[-1][-1][1]
-if MISSING not in {"MISS", "NONE"}:
-    raise ValueError("未知的青岚模拟场景")
-UPDATED = MISSING == "NONE"
-VERSION, RELEASE, BASE = ("V1.1", "R02", "BL02") if UPDATED else ("V1.0", "R01", "BL01")
-SCOPE = {"project": "QL", "client": "demo", "version": VERSION}
+DUPLICATE = CASES[-2][0][1]
+EDITION = {
+    ("MISS", "DUP"): 0,
+    ("NONE", "DUP"): 1,
+    ("VOID", "DUP"): 2,
+    ("VOID", "SAME"): 3,
+}[(MISSING, DUPLICATE)]
+UPDATED = EDITION > 0
+VERSION, RELEASE, BASE = f"V1.{EDITION}", f"R{EDITION + 1:02}", f"BL{EDITION + 1:02}"
+SCOPE = {
+    "project": "QL",
+    "client": getattr(qualify, "CLIENT", "demo"),
+    "version": VERSION,
+}
 INTERFACES = {"frame": "IF01 称重帧", "user": "IF02 登记终端"}
 FUNCTIONS = [
     (
@@ -58,7 +68,7 @@ FUNCTIONS = [
         "U03",
         "IF02",
         "在新进程中再次提交已存在的完整盒号",
-        "即使重量改变也报 DUP，保留首次登记值",
+        f"即使重量改变也报 {DUPLICATE}，保留首次登记值",
         "核新进程拒绝与旧值",
     ),
     (
@@ -194,7 +204,7 @@ def load_log(path):
         raise ValueError("镜像或版本不符，或单行库超出预算")
     rows = []
     for step, (_, _, cmd, out) in zip(log["steps"], expected):
-        rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", MISSING})
+        rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", DUPLICATE, MISSING})
         new_rows = [["B0007", 1250]] if out == "OK" else rows
         trace = ""
         if cmd.startswith("sample") and out != "ROM":
@@ -395,7 +405,7 @@ def library_data(log):
             name=name,
             value=value,
             source=source,
-            scope="demo",
+            scope=SCOPE["client"],
             group="青岚",
             status="已确认",
             **extra,
@@ -449,7 +459,7 @@ def test_blocks(body, items):
         items["4.t"][key] = case + " " + name
         rows = []
         for j, (cmd, out) in enumerate(CASES[n - 1], 1):
-            rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", MISSING})
+            rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", DUPLICATE, MISSING})
             rows.append(
                 [j, cmd, out, rc, "B0007 1250" if n > 3 or out == "OK" else "空"]
             )
@@ -550,9 +560,13 @@ def plan_for(code, log):
         test_blocks(body, items)
     elif a == "N":
         items.update({"4": {"t": "T01 登记流程"}, "4.t.2": {}, "4.t.3": {}})
+    elif a == "P" and EDITION == 3:
+        body["3.3"] = (
+            "本次更改 SW04。重复登记时返回 SAME，退出码仍为 1，首次记录不变。调用方须更新判重条件。库模式与镜像不变，已按 TC04 复测。"
+        )
     elif a == "P" and UPDATED:
         body["3.3"] = (
-            "与前版相比，SW05 查询未命中的返回码改为 NONE，退出码仍为 1。调用方须同步修改判断条件。库模式与镜像不变。已按 TC05 复测命中与未命中。"
+            f"与前版相比，SW05 查询未命中的返回码改为 {MISSING}，退出码仍为 1。调用方须同步修改判断条件。库模式与镜像不变。已按 TC05 复测命中与未命中。"
         )
     elif a == "P":
         cut["3.3"] = "本版为首版，没有上一版本可供比较。"
@@ -583,12 +597,13 @@ def plan_for(code, log):
             "BL01": BASE,
             "R01": RELEASE,
             "MISS": MISSING,
-            "无更新副作用": "未命中返回 NONE",
+            "DUP": DUPLICATE,
+            "无更新副作用": f"未命中返回 {MISSING}",
         }
         for key, value in body.items():
             for old, new in replacements.items():
                 value = value.replace(old, new)
-            body[key] = value.replace("模式 V1.1", "模式 V1.0")
+            body[key] = value.replace("模式 " + VERSION, "模式 V1.0")
     links = {}
     for _, key, _, reason in outline(code, p):
         text = body.get(key, "")
@@ -626,7 +641,7 @@ def plan_for(code, log):
     return p
 
 
-def generate(folder, log, plans=None):
+def generate(folder, log, plans=None, template=None):
     db = library_data(log)
     docs = {}
     for code in PACKET:
@@ -670,7 +685,12 @@ def generate(folder, log, plans=None):
             "levels": [[15, 12, 6], [13, 8, 4], [12, 6, 3], [11.5, 5, 2]],
             "shade": "DFEAF2",
         }
-        doc = blank(theme)
+        if template:
+            from customer import apply_template
+
+            doc, theme = apply_template(template, meta, theme, SCOPE["client"], EDITION)
+        else:
+            doc = blank(theme)
         if a in "DEFJQT":
             doc.styles["Normal"].paragraph_format.line_spacing = 1.05
             doc.styles["SD Body"].paragraph_format.line_spacing = theme["line"]
@@ -682,7 +702,8 @@ def generate(folder, log, plans=None):
             font(style, "宋体", "Times New Roman", 10.5, depth == 0, "17354C")
             style.paragraph_format.left_indent = Pt(depth * 13)
             style.paragraph_format.line_spacing = Pt(15 if a in "DEFJQT" else 19)
-        front(doc, meta)
+        if not template:
+            front(doc, meta)
         for para in doc.paragraphs:
             if para.text == title:
                 para.runs[0].font.size = Pt(25)
@@ -698,6 +719,10 @@ def generate(folder, log, plans=None):
                     "文内排期与岗位为模拟设定。实际执行证据按软件测试报告中的用例号、步骤号在 run.json 中检索。",
                     "SD Body",
                 )
+        if template:
+            from customer import insert_card
+
+            insert_card(doc, SCOPE["client"], code, MISSING, DUPLICATE)
         add_body(doc, md, ROOT, theme)
         for t in doc.tables[1:]:
             header = t.cell(0, 0).text

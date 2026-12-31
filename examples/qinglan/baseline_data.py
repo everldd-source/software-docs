@@ -6,7 +6,7 @@ from pathlib import Path
 
 from acceptance import batch
 from baseline import require
-from books import BASE, FUNCTIONS, MISSING, PACKET, RELEASE, SCOPE, load_log
+from books import BASE, DUPLICATE, FUNCTIONS, MISSING, PACKET, RELEASE, SCOPE, load_log
 from expected_fields import expected_locations
 from qualify import CASES, ROOT, sha
 
@@ -163,7 +163,7 @@ def records(log):
             )
         steps = []
         for j, (command, expected) in enumerate(CASES[i - 1], 1):
-            rc = int(expected in {"RANGE", "ROM", "FRAME", "BOX", "DUP", MISSING})
+            rc = int(expected in {"RANGE", "ROM", "FRAME", "BOX", DUPLICATE, MISSING})
             steps.append(
                 {
                     "step": j,

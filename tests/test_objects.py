@@ -80,6 +80,21 @@ class NativeObjects(unittest.TestCase):
             observed(Document(again), "P/A/J"), observed(Document(self.out), "P/A/J")
         )
 
+    def test_script_run_split(self):
+        from docx.text.paragraph import Paragraph
+        from objects import query
+
+        doc = Document(self.old)
+        before = observed(doc, "P/A/J")
+        node = regions(doc, "P/A/J")["card"]
+        p = Paragraph(query(node, ".//w:p")[0], doc)
+        p.runs[0].text = "交"
+        tail = p.add_run("接")
+        tail.bold = True
+        self.assertEqual(observed(doc, "P/A/J"), before)
+        tail.italic = True
+        self.assertNotEqual(observed(doc, "P/A/J"), before)
+
     def test_both_changed(self):
         example(self.new, "green")
         with self.assertRaisesRegex(ValueError, "冲突"):

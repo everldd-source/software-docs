@@ -264,7 +264,7 @@ def check_set(work, folder, log, plans=None):
         report = verify(code, db, planpath, docx, pdf)
         issues = report["issues"]
         doc = Document(docx)
-        if VERSION == "V1.1" and any(
+        if VERSION != "V1.0" and any(
             stale in p.text
             for p in doc.paragraphs
             for stale in ("首版", "首个演练版本", "BL01", "R01", "MISS")

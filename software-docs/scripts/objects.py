@@ -125,6 +125,27 @@ def signature(doc, sdt):
     return sha256(etree.tostring(node, method="c14n", exclusive=True)).hexdigest()
 
 
+def formatting(node):
+    # Word splits a single run at script boundaries. Compare contiguous text spans.
+    spans = []
+    for index, p in enumerate(query(node, ".//w:p")):
+        for r in query(p, "./w:r"):
+            value = "".join(query(r, "./w:t/text()"))
+            if not value:
+                continue
+            props = {}
+            for name in ("b", "i", "u", "color", "sz", "strike", "highlight"):
+                matches = query(r, "./w:rPr/w:" + name)
+                if matches:
+                    raw = matches[0].get(qn("w:val"), "1")
+                    props[name] = "1" if raw in ("true", "on") else raw
+            if spans and spans[-1][:2] == [index, props]:
+                spans[-1][2] += value
+            else:
+                spans.append([index, props, value])
+    return spans
+
+
 def observed(doc, scope):
     """Values that must survive Word pagination, including merge geometry and media."""
     result = {}
@@ -141,13 +162,7 @@ def observed(doc, scope):
             "vertical": [
                 v.get(qn("w:val"), "continue") for v in query(node, ".//w:vMerge")
             ],
-            "bold": [
-                t
-                for r in query(node, ".//w:r[w:rPr/w:b]")
-                if query(r, "./w:rPr/w:b")[0].get(qn("w:val"))
-                not in ("false", "0", "off")
-                for t in query(r, "./w:t/text()")
-            ],
+            "formatting": formatting(node),
             "media": [sha256(data).hexdigest() for _, data in images(doc, node)],
         }
     return result
