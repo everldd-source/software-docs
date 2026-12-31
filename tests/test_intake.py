@@ -45,6 +45,22 @@ class Intake(unittest.TestCase):
         self.assertEqual(styles["heading"], "微软雅黑")
         self.assertEqual(styles["size"], 11)
 
+    def test_changed_sources(self):
+        from check import check_snapshot
+
+        folder = self.d / "review"
+        prepare(self.src, self.spec, folder)
+        db = library(folder / "facts.yaml")
+        self.assertFalse(check_snapshot(db, self.src))
+        self.assertTrue(check_snapshot(db, None))
+        db["facts"]["REQ"]["origin"]["sha256"] = "obsolete"
+        self.f.write_text("LIMIT=2")
+        self.req.unlink()
+        issues = check_snapshot(db, self.src)
+        self.assertEqual(len(issues), 3)
+        for name in ["REQ", "tool.py", "brief.txt"]:
+            self.assertIn(name, str(issues))
+
     def test_incremental(self):
         first = self.d / "one"
         result = prepare(self.src, self.spec, first)

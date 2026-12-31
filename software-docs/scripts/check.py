@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+from pathlib import Path
 from zipfile import ZipFile
 
 import pymupdf
@@ -70,10 +71,42 @@ def evidence_checks(code, plan, facts, report):
             issues.append("未找到实测依据")
 
 
-def verify(code, dbfile, planfile, docx, pdf, pack=PACK):
+def check_snapshot(db, sources):
+    """Reopen selected materials. Existing non-intake libraries retain manual review."""
+    from baseline import local, sha
+
+    records = db["intake"]["files"]
+    if not sources or not records:
+        return ["缺少原始取证目录或文件清单，请用 --sources 指定取证时的资料根目录"]
+    issues = []
+    for name, record in records.items():
+        try:
+            current = sha(local(Path(sources), name))
+        except (ValueError, OSError) as exc:
+            issues.append(f"无法复核来源 {name} ({type(exc).__name__})")
+            continue
+        if current != record["sha256"]:
+            issues.append("原始资料已变化，请重新取证 " + name)
+    for key, row in db["facts"].items():
+        origin = row.get("origin", {})
+        if "file" in origin and origin.get("sha256") != records.get(
+            origin["file"], {}
+        ).get("sha256"):
+            issues.append("事实仍引用旧来源，请复核 " + key)
+    return issues
+
+
+def verify(code, dbfile, planfile, docx, pdf, pack=PACK, sources=None):
     db, plan = library(dbfile), read(planfile)
     unresolved = validate_plan(plan, db)
     report = audit(code, plan, docx, pack)
+    if "intake" in db:
+        from intake import unresolved as pending
+
+        unresolved = sorted(set(unresolved) | set(pending(db)))
+        report["issues"].extend(check_snapshot(db, sources))
+    elif sources:
+        report["issues"].append("旧库缺取证记录，请先取证或逐项人工核对")
     report["pending_facts"] = unresolved
     evidence = []
     source_ids = set()
@@ -92,6 +125,10 @@ def verify(code, dbfile, planfile, docx, pdf, pack=PACK):
     issues = report["issues"]
     report["coverage"] = evidence
     report["trace"] = {}
+    report["reverse"] = {}
+    for section in evidence:
+        for key in section["sources"]:
+            report["reverse"].setdefault(key, []).append(section["block"])
     for key in sorted(source_ids):
         row = db["facts"][key]
         if not row["source"].strip():
@@ -152,4 +189,5 @@ if __name__ == "__main__":
     for name in ["code", "dbfile", "planfile", "docx", "pdf"]:
         p.add_argument(name)
     p.add_argument("--pack", default=PACK)
+    p.add_argument("--sources", type=Path, help="intake 输入目录，逐件复核原始材料摘要")
     print(json.dumps(verify(**vars(p.parse_args())), ensure_ascii=False, indent=2))

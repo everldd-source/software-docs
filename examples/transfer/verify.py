@@ -113,7 +113,9 @@ def examine(folder):
         path = root / "rendered" / (stem + ".docx")
         pdf = path.with_suffix(".pdf")
         doc = Document(path)
-        result = verify(kind, folder / "facts.yaml", source, path, pdf)
+        result = verify(
+            kind, folder / "facts.yaml", source, path, pdf, sources=folder / "inputs"
+        )
         errors = result["issues"]
         order = outline(kind, plan)
         errors.extend(native_layout(path, pdf, order))
@@ -179,6 +181,7 @@ def examine(folder):
         require(not errors, stem + str(errors))
         for entry in result["coverage"]:
             for ref in entry["sources"]:
+                require(entry["block"] in result["reverse"][ref], "章节反查缺失")
                 paths.setdefault(ref, []).append(
                     [kind, entry["section"], entry["block"]]
                 )
