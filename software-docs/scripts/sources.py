@@ -23,6 +23,49 @@ def python_symbols(data):
     yield from walk(tree, "")
 
 
+# The first parse is only used to protect literal and preprocessor spans.
+_QT = re.compile(
+    rb"\b(?:class|struct)[ \t]+(?P<export>[A-Z][A-Z0-9_]*_EXPORT)"
+    rb"(?=[ \t]+[A-Za-z_]\w*(?:\s+final)?\s*[:{])"
+    rb"|^[ \t]*(?P<macro>Q(?:_DECLARE_TR_FUNCTIONS|_DECLARE_FLAGS|_DECLARE_METATYPE|"
+    rb"_DECLARE_OPERATORS_FOR_FLAGS|TEST_MAIN)\([ \t\w:,*]+\);?)[ \t]*\r?$"
+    rb"|^[ \t]*(?P<emit>emit|Q_EMIT)(?=[ \t]+[a-zA-Z_]\w*\s*\()"
+    rb"|\b(?P<signal>signals|Q_SIGNALS)(?=\s*:)"
+    rb"|\b(?P<annotation>Q_OBJECT|Q_INVOKABLE|Q_SIGNAL|Q_SLOT|Q_SLOTS|slots)\b",
+    re.MULTILINE,
+)
+
+
+def qt_source(data, parser):
+    """Mask only supported Qt syntax, preserving source byte and line offsets."""
+    root = parser.parse(data).root_node
+    out = bytearray(data)
+    for match in _QT.finditer(data):
+        start, end = match.span(match.lastgroup)
+        line_start = data.rfind(b"\n", 0, start) + 1
+        if data[line_start:start].lstrip().startswith(b"#"):
+            continue
+        node = root.descendant_for_byte_range(start, start + 1)
+        while node:
+            if node.type in {
+                "comment",
+                "string_literal",
+                "raw_string_literal",
+                "char_literal",
+                "preproc_arg",
+                "preproc_def",
+                "preproc_function_def",
+                "preproc_call",
+                "preproc_include",
+            }:
+                break
+            node = node.parent
+        else:
+            replacement = b"public" if match.lastgroup == "signal" else b""
+            out[start:end] = replacement.ljust(end - start)
+    return bytes(out)
+
+
 def cpp_symbols(data):
     try:
         import tree_sitter_cpp
@@ -31,18 +74,8 @@ def cpp_symbols(data):
         raise ValueError(
             "C++ 分析需安装 tree-sitter 0.25 和 tree-sitter-cpp 0.23"
         ) from exc
-    # Keep byte offsets when hiding Qt annotations from the C++ grammar.
-    source = re.sub(
-        rb"\b(?:Q_OBJECT|Q_INVOKABLE|Q_SIGNAL|Q_SLOT|Q_SLOTS|slots)\b",
-        lambda m: b" " * len(m[0]),
-        data,
-    )
-    source = re.sub(
-        rb"\b(?:signals|Q_SIGNALS)(?=\s*:)",
-        lambda m: b"public".ljust(len(m[0])),
-        source,
-    )
-    tree = Parser(Language(tree_sitter_cpp.language())).parse(source)
+    parser = Parser(Language(tree_sitter_cpp.language()))
+    tree = parser.parse(qt_source(data, parser))
 
     def walk(node, prefix):
         if node.type in ("namespace_definition", "class_specifier", "struct_specifier"):

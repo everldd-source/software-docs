@@ -221,6 +221,53 @@ class PhaseTwo(unittest.TestCase):
         )
         self.assertEqual(delta[0]["review"], ["SDD/5.u"])
 
+    def test_qt_export_offsets_and_unknown_macros(self):
+        try:
+            import tree_sitter_cpp
+            from tree_sitter import Language, Parser
+        except ImportError:
+            self.skipTest("选装 C++ 解析器未安装")
+        import hashlib
+
+        from sources import qt_source
+
+        parser = Parser(Language(tree_sitter_cpp.language()))
+        protected = (
+            b"// class API_EXPORT Hidden { Q_OBJECT\n"
+            b"#define X Q_OBJECT\n"
+            b"#if defined(Q_OBJECT)\n#endif\n"
+            b'const char *s = "Q_OBJECT";\n'
+            b'const char *r = R"tag(\nQTEST_MAIN(Dummy)\n)tag";\n'
+        )
+        self.assertEqual(qt_source(protected, parser), protected)
+        cpp = self.root / "case.hpp"
+        line = "void setProperty(int n) {\n    emit changed(n);\n}"
+        data = (
+            "// 中文位置\nnamespace Scene {\nclass VIEW_EXPORT Object {\n"
+            "Q_OBJECT\nQ_DECLARE_TR_FUNCTIONS(Object)\npublic:\n"
+            + line
+            + "\nvoid setProperty(double n);\nsignals: void changed(int);\n};\n}\n"
+            "QTEST_MAIN(Panel)\n"
+        ).encode()
+        cpp.write_bytes(data)
+        item = inventory(self.root, [cpp.name])[cpp.name]
+        self.assertFalse(item["partial"])
+        symbols = item["symbols"]
+        self.assertEqual(
+            set(symbols),
+            {
+                "Scene::Object::setProperty(int n)",
+                "Scene::Object::setProperty(double n)",
+                "Scene::Object::changed(int)",
+            },
+        )
+        entry = symbols["Scene::Object::setProperty(int n)"]
+        self.assertEqual(entry["lines"], [7, 9])
+        self.assertEqual(entry["sha256"], hashlib.sha256(line.encode()).hexdigest())
+        for broken in [b"OTHER_DECL(Panel)\n", b"void f() {", b"void ) bad;"]:
+            cpp.write_bytes(data + broken)
+            self.assertTrue(inventory(self.root, [cpp.name])[cpp.name]["partial"])
+
     def test_cpp_overloads(self):
         try:
             import tree_sitter_cpp
