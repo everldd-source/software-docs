@@ -214,6 +214,20 @@ class RoundTrip(unittest.TestCase):
         self.assertIn("4.T1.C2.6", md)
         self.assertNotIn("【待补】测试用例", md)
 
+    def test_impact_ignores_only_the_incremental_form_flag(self):
+        before = read(self.db)
+        for row in before["facts"].values():
+            row["changed"] = True
+        write(self.db, before, replace=True)
+        after = read(self.db)
+        for row in after["facts"].values():
+            row["changed"] = False
+        after["facts"]["REQ-001"]["source"] = "修订依据第 7 条"
+        after["facts"]["REQ-002"]["status"] = "需核实"
+        target = self.path / "next.yaml"
+        write(target, after)
+        self.assertEqual(impact(self.db, target, [])["changes"], ["REQ-001", "REQ-002"])
+
     def test_cut_and_impact(self):
         md = draft("SRS", {"cut": {"3.3": "无外部接口"}})
         self.assertIn("本条无内容。无外部接口", md)

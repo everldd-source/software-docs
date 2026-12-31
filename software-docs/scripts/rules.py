@@ -288,7 +288,13 @@ def impact(before, after, plans):
     if any(a[k] != b[k] for k in ("project", "client")):
         raise ValueError("不能跨项目或客户比较")
     x, y = a["facts"], b["facts"]
-    changed = {i for i in x.keys() | y.keys() if x.get(i) != y.get(i)}
+    # Intake toggles "changed" to select rows for the incremental Word form.
+    # Evidence, review status and dependencies still require comparison.
+    def comparable(row):
+        return {k: v for k, v in row.items() if k != "changed"}
+
+    changed = x.keys() ^ y.keys()
+    changed.update(i for i in x.keys() & y.keys() if comparable(x[i]) != comparable(y[i]))
     affected = set(changed)
     while True:
         more = {
