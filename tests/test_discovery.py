@@ -44,9 +44,65 @@ class Discovery(unittest.TestCase):
         r = pairs(self.p, g)
         self.assertEqual([e["ids"] for e in r["pairs"]], [["0", "3"], ["1", "3"]])
         self.assertIn(("0", "2"), r["review_singletons"])
+        self.assertEqual(r["outside_shortlist"], [("0", "3"), ("1", "3")])
+        self.assertEqual(len(r["review_queue"]), 4)
+        self.assertIn(("1", "3"), r["review_queue"])
         g["singletons"] = ["3"]
         with self.assertRaises(ValueError):
             pairs(self.p, g)
         self.p["items"]["0"]["text"] = "已修订"
         with self.assertRaises(ValueError):
             discover(self.p)
+
+    def test_reordered_blind_lines_invalidate_score(self):
+        import tempfile
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        sys.path.insert(
+            0, str(Path(__file__).resolve().parents[1] / "examples/qinglan")
+        )
+        from discovery_trial import lock, read, save, score, sha
+
+        base = Path(__file__).resolve().parents[1] / "build/tests"
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base) as td, redirect_stdout(StringIO()):
+            folder = Path(td)
+            lines = folder / "lines.txt"
+            labels = folder / "key.txt"
+            topics = folder / "topics.json"
+            delta = {str(i): f"证据第{i}项" for i in range(120)}
+            lines.write_text("\n".join(delta.values()), encoding="utf8")
+            labels.write_text("001-002A", encoding="utf8")
+            packet = {
+                "items": {
+                    k: {"locations": [[k, "正文", 1, 1]], "text": v}
+                    for k, v in delta.items()
+                }
+            }
+            batch = digest(packet)
+            packet["batch"] = batch
+            save(folder / "packet.json", packet)
+            save(folder / "delta.json", delta)
+            save(folder / "shortlist.json", discover(packet))
+            save(
+                folder / "sample.json",
+                {"batch": batch, "source": sha(lines), "count": 120},
+            )
+            save(
+                topics,
+                {
+                    "batch": batch,
+                    "topics": [{"topic": "证据", "ids": ["0", "1"]}],
+                    "singletons": list(delta)[2:],
+                    "conflicts": [],
+                },
+            )
+            lock(folder, topics)
+            frozen = sha(folder / "locked.json")
+            lines.write_text("\n".join(reversed(delta.values())), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "样本不匹配"):
+                score(folder, lines, labels, frozen)
+            lines.write_text("\n".join(delta.values()), encoding="utf8")
+            score(folder, lines, labels, frozen)
+            self.assertEqual(read(folder / "score.json")["total"], 7140)

@@ -25,8 +25,11 @@ def prepare(work, folder, ref, lines):
     phrases = lines.read_text("utf-8-sig").splitlines()
     files = sorted(folder.glob("*.docx"))
     require(
-        len(phrases) == len(set(phrases)) == 60 and len(files) == 20,
-        "需要60句和20份文件",
+        20 <= len(phrases) <= 500
+        and len(phrases) == len(set(phrases))
+        and all(s.strip() for s in phrases)
+        and len(files) == 20,
+        "需要20至500条不同的陈述和20份文件",
     )
     dest = work / "documents"
     dest.mkdir(parents=True)
@@ -51,12 +54,25 @@ def prepare(work, folder, ref, lines):
     }
     require(set(delta.values()) == set(phrases), "有句子未进入盲测")
     save(work / "delta.json", delta)
+    save(
+        work / "sample.json",
+        {"batch": packet["batch"], "source": sha(lines), "count": len(phrases)},
+    )
 
 
 def lock(work, topics):
     p = read(work / "packet.json")
     groups = read(topics)
     proposed = pairs(p, groups)
+    sample = read(work / "sample.json")
+    require(sample["batch"] == p["batch"], "样本批次不一致")
+    proposed["sample"] = sample
+    assigned = set(groups.get("singletons", [])) | {
+        i for g in groups["topics"] for i in g["ids"]
+    }
+    require(
+        assigned == read(work / "delta.json").keys(), "新增段落未完全归组或包含无关段落"
+    )
     allowed = {tuple(e["ids"]) for e in proposed["pairs"]}
     disputed = {}
     for row in groups["conflicts"]:
@@ -88,15 +104,23 @@ def score(work, lines, key, expected_hash):
     texts = lines.read_text("utf-8-sig").splitlines()
     ids = {row["text"]: i for i, row in packet["items"].items()}
     require(
-        len(texts) == len(set(texts)) == 60
+        locked.get(
+            "sample", {"source": sha(lines), "count": 60, "batch": packet["batch"]}
+        )
+        == {"source": sha(lines), "count": len(texts), "batch": packet["batch"]}
+        and 20 <= len(texts) <= 500
+        and len(texts) == len(set(texts))
         and set(texts) == set(read(work / "delta.json").values()),
         "样本不匹配",
     )
     numbers = {ids[t]: j for j, t in enumerate(texts, 1)}
 
+    size = len(texts)
+    width = len(str(size))
+
     def pair(a, b):
         i, j = sorted((numbers[a], numbers[b]))
-        return f"{i:02d}-{j:02d}"
+        return f"{i:0{width}d}-{j:0{width}d}"
 
     ranked = {
         pair(i, r["id"])
@@ -108,7 +132,11 @@ def score(work, lines, key, expected_hash):
     proposed = {pair(*r["ids"]) for r in locked["pairs"]}
     found = {pair(*r["ids"]) for r in locked["pairs"] if r["conflict"]}
     labels = key.read_text("utf-8-sig").strip().split(",")
-    universe = {f"{i:02d}-{j:02d}" for i in range(1, 61) for j in range(i + 1, 61)}
+    universe = {
+        f"{i:0{width}d}-{j:0{width}d}"
+        for i in range(1, size + 1)
+        for j in range(i + 1, size + 1)
+    }
     related = {v[:-1] for v in labels}
     require(
         len(labels) == len(related)

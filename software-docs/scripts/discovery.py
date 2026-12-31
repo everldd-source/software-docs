@@ -88,16 +88,16 @@ def pairs(packet, groups):
         and not singles.intersection(i for g in groups["topics"] for i in g["ids"]),
         "孤立段落与分组不一致",
     )
-    pending = {
-        tuple(sorted((i, row["id"])))
-        for i, rows in shortlist.items()
-        for row in rows
-        if i in singles or row["id"] in singles
+    ranked = {
+        tuple(sorted((i, row["id"]))) for i, rows in shortlist.items() for row in rows
     }
+    pending = {edge for edge in ranked if singles.intersection(edge)}
     return {
         "batch": packet["batch"],
         "pairs": list(edges.values()),
         "review_singletons": sorted(pending),
+        "review_queue": sorted(ranked | edges.keys()),
+        "outside_shortlist": sorted(edges.keys() - ranked),
     }
 
 
