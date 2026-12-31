@@ -288,6 +288,7 @@ def main():
         "merge": "old human fresh out",
         "recover": "md original edited out",
         "objects": "old human fresh scope out",
+        "positions": "old human fresh",
         "unmarked": "old human fresh out",
         "styles": "source out",
         "word": "md meta out",
@@ -301,6 +302,8 @@ def main():
             sp.add_argument(
                 field.rstrip("+"), **({"nargs": "+"} if field.endswith("+") else {})
             )
+        if cmd == "unmarked":
+            sp.add_argument("--decision")
         if cmd == "guide":
             sp.add_argument("plan", nargs="?")
         if cmd == "sync":
@@ -344,10 +347,27 @@ def main():
             "conflicts": conflicts,
             "status": "待核实" if conflicts else "已合并候选稿",
         }
+    if cmd == "positions":
+        from unmarked import proposal
+
+        return proposal(a.old, a.human, a.fresh)
     if cmd == "unmarked":
         from unmarked import reconcile
 
-        return reconcile(a.old, a.human, a.fresh, a.out)
+        if not a.decision:
+            return reconcile(a.old, a.human, a.fresh, a.out)
+        decision = read(a.decision)
+        receipt = Path(a.decision + ".used")
+        if receipt.exists():
+            raise ValueError("已使用选位记录，请重新取证")
+        result = reconcile(a.old, a.human, a.fresh, a.out, decision=decision)
+        with receipt.open("x", encoding="utf8") as stream:
+            json.dump(
+                {"inputs": decision["inputs"], "output": a.out},
+                stream,
+                ensure_ascii=False,
+            )
+        return result
     if cmd == "objects":
         from objects import transfer
 

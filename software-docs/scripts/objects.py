@@ -8,9 +8,11 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
+from attachments import RID, XLSX, O, V, approved_issues, embedded, position
 from baseline import require
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.part import Part
 from docx.oxml.ns import nsmap, qn
 from forms import digest
 from lxml import etree
@@ -20,8 +22,6 @@ from word import save
 REL = qn("r:embed").split("}")[0] + "}"
 UNSUPPORTED = {
     "altChunk",
-    "object",
-    "OLEObject",
     "control",
     "dataBinding",
     "instrText",
@@ -34,7 +34,6 @@ UNSUPPORTED = {
     "footnoteReference",
     "endnoteReference",
     "commentReference",
-    "anchor",
     "pict",
     "subDoc",
     "sectPr",
@@ -81,7 +80,11 @@ def regions(doc, scope):
     return found
 
 
-def images(doc, node):
+def dependencies(doc, node):
+    for anchor in query(node, ".//wp:anchor"):
+        position(anchor)
+    for obj in query(node, ".//w:object"):
+        embedded(doc, obj)
     for item in node.iter():
         name = etree.QName(item).localname
         require(
@@ -90,6 +93,17 @@ def images(doc, node):
         )
         for k, v in item.attrib.items():
             if k.startswith(REL):
+                if k == RID and item.tag in (O + "OLEObject", V + "imagedata"):
+                    parent = item.getparent()
+                    obj = parent if item.tag == O + "OLEObject" else parent.getparent()
+                    require(
+                        obj is not None
+                        and obj.tag == qn("w:object")
+                        and item in (obj[-1], obj[-2][0]),
+                        "附件依赖位置不符",
+                    )
+                    yield item, k, doc.part.rels[v].target_part.blob
+                    continue
                 require(
                     k == qn("r:embed") and name == "blip" and v in doc.part.rels,
                     "对象引用不支持或缺失",
@@ -102,7 +116,7 @@ def images(doc, node):
                 require(
                     part.content_type in {"image/png", "image/jpeg"}, "需另核图片类型"
                 )
-                yield item, part.blob
+                yield item, k, part.blob
 
 
 def signature(doc, sdt):
@@ -111,8 +125,8 @@ def signature(doc, sdt):
 
 def fingerprint(doc, content):
     node = deepcopy(content)
-    for item, data in images(doc, node):
-        item.set(qn("r:embed"), sha256(data).hexdigest())
+    for item, attr, data in dependencies(doc, node):
+        item.set(attr, sha256(data).hexdigest())
     for elem in node.iter():
         for k in list(elem.attrib):
             attr = etree.QName(k).localname
@@ -161,7 +175,7 @@ def observed(doc, scope):
 
 
 def describe(doc, node):
-    return {
+    data = {
         "paragraphs": [
             "".join(query(p, ".//w:t/text()")) for p in query(node, ".//w:p")
         ],
@@ -171,8 +185,17 @@ def describe(doc, node):
             v.get(qn("w:val"), "continue") for v in query(node, ".//w:vMerge")
         ],
         "formatting": formatting(node),
-        "media": [sha256(data).hexdigest() for _, data in images(doc, node)],
+        "media": [
+            sha256(blob).hexdigest()
+            for e, _, blob in dependencies(doc, node)
+            if e.tag != O + "OLEObject"
+        ],
     }
+    if anchors := query(node, ".//wp:anchor"):
+        data["floating"] = [position(v) for v in anchors]
+    if objects := query(node, ".//w:object"):
+        data["attachments"] = [embedded(doc, v) for v in objects]
+    return data
 
 
 def styles(doc, node):
@@ -236,8 +259,16 @@ def styles(doc, node):
     return {key: ([canonical(v) for v in defaults], lineage(key)) for key in used}
 
 
-def checked(path):
+def checked(path, *, reviewed=False):
+    from attachments import bounds
+
+    with ZipFile(path) as z:
+        bounds(z, 2048, 128 * 1024 * 1024)
     report = inspect_doc(path)
+    doc = Document(path)
+    if reviewed:
+        allowed = approved_issues(path, doc)
+        report["issues"] = [v for v in report["issues"] if v not in allowed]
     require(
         not report["issues"] and not report["hidden_check"],
         "修订、批注、外链或嵌入对象需复核",
@@ -252,14 +283,22 @@ def checked(path):
                     not any(r.get("TargetMode") == "External" for r in root),
                     "外部引用待核",
                 )
-    return Document(path)
+    return doc
 
 
 def transplant(source, target, content):
     node = deepcopy(content)
-    for item, data in images(source, node):
-        rel, _ = target.part.get_or_add_image(BytesIO(data))
-        item.set(qn("r:embed"), rel)
+    for item, attr, data in dependencies(source, node):
+        if item.tag == O + "OLEObject":
+            pkg = target.part.package
+            book = Part(
+                pkg.next_partname("/word/embeddings/Sheet%d.xlsx"), XLSX, data, pkg
+            )
+            rel = target.part.relate_to(book, RT.PACKAGE)
+        else:
+            rel, _ = target.part.get_or_add_image(BytesIO(data))
+        item.set(attr, rel)
+
     last = max([0] + [int(v) for v in target._element.xpath(".//wp:docPr/@id")])
     for prop in query(node, ".//wp:docPr"):
         last += 1
@@ -276,8 +315,14 @@ def roundtrip(c):
         if k.startswith(REL)
     }
     for rid, rel in list(c.part.rels.items()):
-        if rel.reltype == RT.IMAGE and rid not in ids:
+        if rel.reltype in (RT.IMAGE, RT.PACKAGE) and rid not in ids:
             c.part.drop_rel(rid)
+    for name in ("id", "ObjectID"):
+        values = [
+            obj[-2 if name == "id" else -1].get(name)
+            for obj in query(c._element, ".//w:object")
+        ]
+        require(len(set(values)) == len(values) and None not in values, "附件标识冲突")
     buffer = BytesIO()
     c.save(buffer)
     return Document(buffer)
