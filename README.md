@@ -6,6 +6,8 @@
 
 复制仓库内的 `software-docs` 子目录到 Codex 的 skills 目录。使用 Python 3.10 以上，在专用环境执行 `python -m pip install -r software-docs/scripts/requirements.txt`。Word 更新域和输出 PDF 需要 Windows 桌面版 Microsoft Word 与 Windows PowerShell。不要将私有项目或扫描原文放进公开仓库。
 
+也可将已核实的本地仓库子目录链接到 skills 目录，更新仓库会同步改变本机 Skill。此模式优先使用工具仓库的 `build/python` 虚拟环境。不要在工具目录内处理客户数据。Windows 下建议启用 UTF-8 并使用 Python 的 `-B` 选项避免向源码目录写入字节码。
+
 在 Codex 中可以直接要求：
 
 > 使用 $software-docs，只读分析当前项目及技术协议，为本次交付生成详细 Word 确认表。列出源码实现与协议的差异。
