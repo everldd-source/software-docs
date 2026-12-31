@@ -137,6 +137,10 @@ def split_repeated(bodies, groups, pairs):
     """Resolve repeated types by unchanged distinct labels or reviewed block triples."""
     changes = {}
     used = []
+    counts = [
+        Counter(shape(body[i]) for indexes in group.values() for i in indexes)
+        for body, group in zip(bodies, groups, strict=True)
+    ]
     for key in set().union(*groups):
         indexes = [group.get(key, []) for group in groups]
         seqs = [
@@ -163,7 +167,18 @@ def split_repeated(bodies, groups, pairs):
             require(
                 separators[0] == separators[1] == separators[2], "重复对象间隔不一致"
             )
-        if not spaced and all(len(set(map(shape, seq))) == len(seq) for seq in seqs):
+        shapes = [list(map(shape, seq)) for seq in seqs]
+        if not spaced and all(len(set(row)) == len(row) for row in shapes):
+            if shapes[0]:
+                require(shapes[0] == shapes[1] == shapes[2], "对象结构、顺序或数量变化")
+            if len(shapes[0]) > 1:
+                # Never split a compound interval by ordinal alone. A matching
+                # type elsewhere could be a displaced copy from that interval.
+                require(
+                    all(count[kind] == 1 for count in counts for kind in shapes[0]),
+                    "跨区间对象身份不唯一，保留原稿核对",
+                )
+                changes[key] = list(zip(*indexes, strict=True))
             continue
         require(len(set(map(len, indexes))) == 1, "重复对象数量不符，需核实增删")
         old, manual, new = indexes
@@ -213,6 +228,7 @@ def partition(group, changes, side, *, saved=False):
 
 def reconcile(old, human, fresh, out, *, decision=None):
     require(not Path(out).exists(), "目标存在")
+    inputs = [sha(Path(p)) for p in (old, human, fresh)]
     pairs = []
     if decision is not None:
         expected = proposal(old, human, fresh)
@@ -238,7 +254,17 @@ def reconcile(old, human, fresh, out, *, decision=None):
         primary(doc._element.body)
     a, b, c = docs
     require(
-        len({(d.core_properties.subject, d.core_properties.title) for d in docs}) == 1,
+        len(
+            {
+                (
+                    d.core_properties.subject,
+                    d.core_properties.title,
+                    d.core_properties.category,
+                )
+                for d in docs
+            }
+        )
+        == 1,
         "文档身份不一致",
     )
     bodies = [list(d._element.body) for d in docs]
@@ -341,10 +367,8 @@ def reconcile(old, human, fresh, out, *, decision=None):
             "回读对象或媒体与输入不同",
         )
     objects = snapshot(result)
+    require(inputs == [sha(Path(p)) for p in (old, human, fresh)], "核对期间稿件变化")
     if decision is not None:
-        require(
-            decision["inputs"] == [sha(Path(p)) for p in (old, human, fresh)],
-            "核对期间稿件变化",
-        )
+        require(decision["inputs"] == inputs, "取证期间稿件变化")
     save(result, out)
     return {"changes": changes, "objects": objects}

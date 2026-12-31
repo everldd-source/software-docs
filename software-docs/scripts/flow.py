@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 from clauses import header
@@ -21,7 +22,9 @@ from forms import (
     write,
     xml_parts,
 )
+from objects import fingerprint, styles
 from rules import (
+    ID_COLUMNS,
     PACK,
     audit,
     blocks,
@@ -46,14 +49,51 @@ def create(path, data):
         stream.write(data)
 
 
-def view(path, keys, *, simple_tables=False, captions=False):
+def plain_layout(doc, table):
+    """Compare the grid and formatting independently of Word's text run splits."""
+    node = deepcopy(table)
+    width = len(node.xpath("./w:tblGrid/w:gridCol"))
+    if not width or any(
+        len(row.xpath("./w:tc")) != width for row in node.xpath("./w:tr")
+    ):
+        return None
+    if node.xpath(
+        ".//w:gridBefore|.//w:gridAfter|.//w:hMerge|.//w:fldSimple|.//w:tc[not(w:p)]"
+    ):
+        return None
+    for run in node.xpath(".//w:r"):
+        if run.xpath("./*[not(self::w:t or self::w:rPr)]"):
+            return None
+        for prop in run.xpath("./w:rPr/*"):
+            # Word adds a script hint on Chinese input. It is not a font override.
+            if prop.tag == qn("w:rFonts") and set(prop.attrib) == {qn("w:hint")}:
+                continue
+            if prop.tag == qn("w:b") and prop.get(qn("w:val")) == "0":
+                continue
+            if not (
+                prop.tag == qn("w:b") and run.xpath("ancestor::w:tr/w:trPr/w:tblHeader")
+            ):
+                return None
+        if run.xpath("ancestor::w:tr/w:trPr/w:tblHeader"):
+            continue
+        run.getparent().remove(run)
+    try:
+        return fingerprint(doc, node), styles(doc, node)
+    except ValueError:
+        # Unsupported dependencies require the original, never a text fallback.
+        return None
+
+
+def view(path, keys, *, simple_tables=False, captions=False, layouts=None):
     """Extract plain paragraphs by bookmark. Unknown regions are never overwritten."""
     doc = Document(path)
     names = {"SD" + digest(k)[:28]: k for k in keys}
     sections, notes = {}, []
     current = None
     for name, root in xml_parts(path):
-        if root.xpath(PENDING, namespaces=NS):
+        if root.xpath(
+            PENDING + "|.//*[contains(local-name(),'PrChange')]", namespaces=NS
+        ):
             raise ValueError("先核对修订副本")
         if name == "word/comments.xml":
             notes.extend("".join(e.itertext()) for e in root)
@@ -98,6 +138,12 @@ def view(path, keys, *, simple_tables=False, captions=False):
             ):
                 sections[current][1].append(None)
                 continue
+            first = "".join(node.xpath("./w:tr[1]/w:tc[1]//w:t/text()"))
+            if layouts is not None and first not in ID_COLUMNS:
+                layouts[current] = plain_layout(doc, node)
+                if layouts[current] is None:
+                    sections[current][1].append(None)
+                    continue
             t = Table(node, doc)
             sections[current][1].append([[c.text for c in row.cells] for row in t.rows])
     return sections, notes
@@ -121,7 +167,11 @@ def recover_table(block, original, edited):
         return None
     if original.index(before[0]) != edited.index(after[0]):
         return None
-    if before[0] != [header] + [r for _, r in by_id.values()] or after[0][0] != header:
+    if (
+        not after[0]
+        or before[0] != [header] + [r for _, r in by_id.values()]
+        or after[0][0] != header
+    ):
         return None
     if [row[0] for row in after[0][1:]] != list(by_id):
         return None
@@ -137,22 +187,38 @@ def recover_table(block, original, edited):
 
 
 def recover(md, original, edited, out):
+    # Here the comparison is within one issued version, unlike a three-way
+    # upgrade. A customer may edit the copy but must not replace its identity.
+    def identity(path):
+        meta = Document(path).core_properties
+        return meta.identifier, meta.subject, meta.title, meta.category, meta.version
+
+    if identity(original) != identity(edited):
+        raise ValueError("回传稿与导出稿身份不一致，请核对客户、版本和原件")
     source = blocks(text(md))
-    a, _ = view(original, source, simple_tables=True, captions=True)
-    b, notes = view(edited, source, simple_tables=True, captions=True)
+    old_layout, new_layout = {}, {}
+    a, _ = view(original, source, simple_tables=True, captions=True, layouts=old_layout)
+    b, notes = view(
+        edited, source, simple_tables=True, captions=True, layouts=new_layout
+    )
     if list(a) != list(source) or list(b) != list(a):
         raise ValueError("标题定位变化，保留原稿，按对应关系人工复核")
     pending = []
+    unresolved = []
     for key, (title, values) in a.items():
         head, *body = source[key].splitlines()
         if any(not isinstance(v, str) for v in values + b[key][1]):
             update = (
                 recover_table(source[key], values, b[key][1])
-                if title == b[key][0] and head.endswith(" " + title)
+                if title == b[key][0]
+                and head.endswith(" " + title)
+                and old_layout.get(key) == new_layout.get(key)
                 else None
             )
             if update is None:
                 pending.append(key)
+                if any(s.startswith("|") for s in body):
+                    unresolved.append(key)
             else:
                 source[key] = update
             continue
@@ -175,6 +241,11 @@ def recover(md, original, edited, out):
     create(
         out,
         header(text(md))
+        + (
+            "<!-- review-original:" + ",".join(unresolved) + " -->\n"
+            if unresolved
+            else ""
+        )
         + "\n\n".join(f"<!-- block:{k} -->\n{v}" for k, v in source.items())
         + "\n",
     )
@@ -196,7 +267,7 @@ def recover(md, original, edited, out):
             for path in (original, edited)
         ),
         "comments": notes,
-        "scope": "正文纯文本和单个唯一编号平表，样式、页眉页脚及复杂对象另核",
+        "scope": "正文纯文本和首列唯一且稳定的单张平表，样式、页眉页脚及复杂对象另核",
     }
 
 

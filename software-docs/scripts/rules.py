@@ -156,8 +156,22 @@ def changes(a, b):
     ]
 
 
+ID_COLUMNS = {
+    "ID",
+    "编号",
+    "标识",
+    "需求编号",
+    "用例编号",
+    "文件标识",
+    "软件",
+    "文件",
+    "任务",
+    "返回",
+}
+
+
 def keyed_table(text):
-    """A single flat table with stable IDs, preserving surrounding Markdown."""
+    """A single flat table with unique IDs or stable natural row labels."""
     lines = text.splitlines()
     indexes = [
         i for i, line in enumerate(lines) if line.startswith("|") and line.endswith("|")
@@ -166,26 +180,7 @@ def keyed_table(text):
         return None
     rows = [[cell.strip() for cell in lines[i][1:-1].split("|")] for i in indexes]
     header = rows[0]
-    if (
-        header[0]
-        not in (
-            "ID",
-            "编号",
-            "标识",
-            "需求编号",
-            "用例编号",
-            "文件标识",
-            "软件",
-            "文件",
-            "任务",
-            "返回",
-        )
-        or len(header) < 2
-        or not all(header)
-        or len(set(header)) != len(header)
-    ):
-        return None
-    if not all(header) or len(set(header)) != len(header):
+    if len(header) < 2 or not all(header) or len(set(header)) != len(header):
         return None
     by_id = {}
     for i, row in zip(indexes[1:], rows[1:]):
@@ -201,7 +196,23 @@ def keyed_table(text):
     return lines, header, by_id
 
 
+def natural_table_conflict(old, human, fresh):
+    """Check before the equal/one-sided shortcuts, including whole-block deletion."""
+    if not old:
+        return False
+    first = next((s for s in old.splitlines() if s.startswith("|")), None)
+    if first is None or first.split("|")[1].strip() in ID_COLUMNS:
+        return False
+    tables = [keyed_table(v) if v else None for v in (old, human, fresh)]
+    if not all(tables):
+        return True
+    _, head, rows = tables[0]
+    return any(h != head or list(r) != list(rows) for _, h, r in tables[1:])
+
+
 def merge_table(old, human, fresh):
+    if natural_table_conflict(old, human, fresh):
+        return None
     tables = [keyed_table(t) for t in (old, human, fresh)]
     if not all(tables):
         return None
@@ -234,16 +245,25 @@ def merge_table(old, human, fresh):
 
 def merge(old, human, fresh):
     """Human is cumulative. Preserve deletions across successive generations."""
+    if "<!-- review-original:" in human:
+        raise ValueError("回收稿仍含待核对象，核对原件并完成裁定后再合并")
     a, b, c = map(blocks, (old, human, fresh))
     result, conflicts = {}, []
     order = list(c)
     for i, key in enumerate(b):
-        if key not in c and (key not in a or b[key] != a[key]):
+        if key not in c and (
+            key not in a
+            or b[key] != a[key]
+            or natural_table_conflict(a[key], b[key], None)
+        ):
             following = next((x for x in list(b)[i + 1 :] if x in order), None)
             order.insert(order.index(following) if following else len(order), key)
     for key in order:
         x, y, z = a.get(key), b.get(key), c.get(key)
-        if y == x or y == z:
+        if natural_table_conflict(x, y, z):
+            conflicts.append(key)
+            value = y
+        elif y == x or y == z:
             value = z
         elif x == z:
             value = y
@@ -288,13 +308,16 @@ def impact(before, after, plans):
     if any(a[k] != b[k] for k in ("project", "client")):
         raise ValueError("不能跨项目或客户比较")
     x, y = a["facts"], b["facts"]
+
     # Intake toggles "changed" to select rows for the incremental Word form.
     # Evidence, review status and dependencies still require comparison.
     def comparable(row):
         return {k: v for k, v in row.items() if k != "changed"}
 
     changed = x.keys() ^ y.keys()
-    changed.update(i for i in x.keys() & y.keys() if comparable(x[i]) != comparable(y[i]))
+    changed.update(
+        i for i in x.keys() & y.keys() if comparable(x[i]) != comparable(y[i])
+    )
     affected = set(changed)
     while True:
         more = {

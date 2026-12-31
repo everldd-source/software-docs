@@ -210,7 +210,18 @@ def styles(doc, node):
     used = set(
         query(node, ".//w:pStyle/@w:val|.//w:rStyle/@w:val|.//w:tblStyle/@w:val")
     )
-    if not used:
+    # On save Word usually omits an explicit reference to Normal. A moved
+    # paragraph still depends on the target document's default paragraph style.
+    implicit = None
+    if query(node, ".//w:p[not(w:pPr/w:pStyle)]"):
+        paragraph_defaults = query(
+            doc.styles.element,
+            "./w:style[@w:type='paragraph' and (@w:default='1' or "
+            "@w:default='true' or @w:default='on')]/@w:styleId",
+        )
+        require(len(paragraph_defaults) == 1, "默认段落样式不唯一，保留原件")
+        implicit = paragraph_defaults[0]
+    if not used and implicit is None:
         return {}
     index = {s.style_id: s for s in doc.styles}
     require(len(index) == len(doc.styles), "重复样式 ID")
@@ -264,7 +275,12 @@ def styles(doc, node):
             result.append(canonical(node))
         return result
 
-    return {key: ([canonical(v) for v in defaults], lineage(key)) for key in used}
+    base = [canonical(v) for v in defaults]
+    result = {key: (base, lineage(key)) for key in used}
+    if implicit is not None:
+        # The implicit reference has no literal style ID to transplant.
+        result[None] = (base, lineage(implicit))
+    return result
 
 
 def checked(path, *, reviewed=False):

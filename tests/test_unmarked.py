@@ -16,6 +16,87 @@ from unmarked import reconcile, snapshot
 
 
 class Unmarked(unittest.TestCase):
+    def adjacent(self, two=False):
+        from docx.oxml import OxmlElement
+
+        for path in self.args[:3]:
+            d = Document()
+            d.add_paragraph("开始")
+            for key in ["A", "B"] if two else ["A"]:
+                table = d.add_table(1, 2)
+                table.cell(0, 0).merge(table.cell(0, 1)).text = (
+                    "新表" if path == self.c else "原表"
+                ) + key
+                p = d.add_paragraph()
+                eq = OxmlElement("m:oMath")
+                r = OxmlElement("m:r")
+                t = OxmlElement("m:t")
+                t.text = key + ("=2" if path == self.b else "=1")
+                r.append(t)
+                eq.append(r)
+                p._p.append(eq)
+                d.add_paragraph("结束" + key)
+            d.save(path)
+
+    def test_adjacent_independent_changes(self):
+        self.adjacent()
+        reconcile(*self.args)
+        result = snapshot(Document(self.out))
+        self.assertEqual(result[0], snapshot(Document(self.c))[0])
+        self.assertEqual(result[1], snapshot(Document(self.b))[1])
+
+    def test_adjacent_structural_changes(self):
+        from copy import deepcopy
+
+        for operation in (
+            "delete",
+            "space",
+            "duplicate",
+            "anchor",
+            "conflict",
+            "client",
+        ):
+            self.adjacent()
+            d = Document(self.c)
+            obj = d.paragraphs[1]._p
+            if operation == "delete":
+                d._element.body.remove(obj)
+            elif operation == "space":
+                d.paragraphs[1].insert_paragraph_before("新位置")
+            elif operation == "duplicate":
+                obj.addnext(deepcopy(obj))
+            elif operation == "anchor":
+                d.paragraphs[0].text = "其他入口"
+            elif operation == "client":
+                d.core_properties.subject = "另一客户"
+            else:
+                obj.xpath(".//m:t")[0].text = "A=3"
+            d.save(self.c)
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                reconcile(*self.args)
+            self.assertFalse(self.out.exists())
+
+    def test_swap_between_intervals(self):
+        self.adjacent(two=True)
+        d = Document(self.a)
+        x, y = d._element.body.xpath(".//m:t")
+        x.text, y.text = y.text, x.text
+        d.save(self.b)
+        with self.assertRaises(ValueError):
+            reconcile(*self.args)
+        self.assertFalse(self.out.exists())
+
+    def test_implicit_paragraph_style(self):
+        from docx.shared import Pt
+
+        self.adjacent()
+        d = Document(self.c)
+        d.styles["Normal"].font.size = Pt(17)
+        d.save(self.c)
+        with self.assertRaisesRegex(ValueError, "样式"):
+            reconcile(*self.args)
+        self.assertFalse(self.out.exists())
+
     def setUp(self):
         root = ROOT / "build/tests"
         root.mkdir(parents=True, exist_ok=True)

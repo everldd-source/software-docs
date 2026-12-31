@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "software-docs/scripts"))
 from flow import recover, validate_plan
 from forms import ALL, RECONFIRM, export_form, import_form, read, write
-from rules import PACK, audit, draft, impact, inspect_doc, merge
+from rules import PACK, audit, blocks, draft, impact, inspect_doc, merge
 from sample import META, example
 from word import generate
 
@@ -151,7 +151,13 @@ class RoundTrip(unittest.TestCase):
         self.assertNotIn("2", report["review_original_objects"])
         self.assertIn("表题 引用资料", out.read_text(encoding="utf8"))
         self.assertIn("DEMO-DATA | 运行记录字段说明 | 1.0", out.read_text(encoding="utf8"))
-        self.assertIn("3.2.query", report["review_original_objects"])
+        # The unnumbered field names are unique. Preserve even the original
+        # spacing around the cells when the customer edited a different block.
+        self.assertNotIn("3.2.query", report["review_original_objects"])
+        original = blocks((self.path / "sample.md").read_text("utf8"))
+        recovered = out.read_text("utf8")
+        self.assertIn(original["3.2.query"], recovered)
+        self.assertIn("5", report["review_original_objects"])
 
     def test_all_document_types(self):
         pack = read(PACK)["documents"]
