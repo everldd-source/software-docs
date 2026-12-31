@@ -323,7 +323,17 @@ def records(log):
     return ledger, model, evidence
 
 
-def stage(root: Path, work, folder, logfile, reports):
+def stage(
+    root: Path,
+    work,
+    folder,
+    logfile,
+    reports,
+    *,
+    objects=None,
+    semantics=None,
+    template=None,
+):
     for d in ["运行", "验证", "Word", DIR, "证据/PDF"]:
         (root / d).mkdir(parents=True)
     files = {}
@@ -339,7 +349,15 @@ def stage(root: Path, work, folder, logfile, reports):
     shutil.copyfile(logfile, root / "证据/run.json")
     pin("raw", "证据/run.json")
     log = load_log(root / "证据/run.json")
-    for key, data in zip(("ledger", "model", "log"), records(log), strict=True):
+    ledger, model, evidence = records(log)
+    if template:
+        require(objects and semantics, "模板演练缺少核查依据")
+        shutil.copyfile(template, root / "证据/template.docx")
+        pin("template", "证据/template.docx")
+        ledger.update(objects=objects, semantics=semantics)
+    for key, data in zip(
+        ("ledger", "model", "log"), (ledger, model, evidence), strict=True
+    ):
         rel = f"证据/{key}.json"
         dump(root / rel, data)
         pin(key, rel)

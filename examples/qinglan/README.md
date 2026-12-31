@@ -64,3 +64,30 @@ if ($LASTEXITCODE) { throw '成品复核失败' }
 - 在 V1.0 的 Word 副本模拟改写 SUM 3.7 段落和 DBDD 第 6 章表格。对照旧自动稿、回收稿和新自动稿合并。另存同格冲突副本，检查删除冲突、重复操作和无关章节。只将无冲突的两项示例修改带入本次计划并重新渲染。禁止用冲突候选替换自动基线。
 - 独立复查时逐册核对交付包、外置 Word、章节差异和追踪对象。在临时副本中分别错改字段、删去整册绑定、重复一项和迁移位置。预期异常均须命中。增量演练证据包含测试用冲突稿，单独保管。
 - 示例仅演示已确认变更和结构稳定的正文、平表。真实业务中仍需复核人工描述与新事实是否矛盾。未接受的修订、批注、格式、复杂对象和客户审批单独处理。
+
+## 双客户、两轮升级
+
+使用上述依赖，在仓库根目录的 PowerShell 7 中执行。使用全新的演练路径。两套客户资料独立生成，程序只在测试目录运行。每次调用 Python 使用新进程以隔离版本。渲染仅适用于本例本地生成的可信文件。
+
+```powershell
+$ex = Join-Path $PWD 'examples/qinglan'
+$work = Join-Path $PWD 'build/tests/qinglan-customers'
+$dest = Join-Path $PWD 'dist/qinglan-customers'
+foreach ($client in 'lake','pine') {
+    foreach ($n in 1,2,3) {
+        python -B "$ex/campaign.py" prepare $work $client $n
+        if ($LASTEXITCODE) { throw '准备失败' }
+        if ($n -eq 1) { continue }
+        $dir = Join-Path $work "$client/$n"
+        pwsh -NoProfile -STA -File software-docs/scripts/render.ps1 -Batch -InputDoc "$dir/draft" -OutputDoc "$dir/rendered"
+        if ($LASTEXITCODE) { throw 'Word 渲染失败' }
+        python -B "$ex/verify_campaign.py" $work $client $n $dest
+        if ($LASTEXITCODE) { throw '版本复核失败' }
+    }
+}
+```
+
+- 两套模拟模板分别使用澄湖资料中心和松庭技术馆的封面、页眉、字体、颜色与页边距。V1.1 为各自的纯自动基线。V1.2 将未命中输出从 NONE 改为 VOID，V1.3 将重复登记输出从 DUP 改为 SAME。
+- 首轮程序模拟人工更换交接表图片、修改公式并添加彩色粗体说明。次轮使用上轮经 Word 保存的成品继续添加斜体说明。三方输入和日志保留在测试目录。两轮都对 20 类成品检查章节、字段、追踪、客户标识和受保护对象。
+- 每批 ZIP 内含核查报告、模板和实际执行记录。另在临时副本逐册错改返回值和公式，保留错误定位，避免反例进入交付稿。解压后可用 `python -B software-docs/scripts/acceptance.py 解压目录/manifest.json` 复查。STR 异常和偏差两个零实例组待人工判断，预期退出码为 2。
+- 适用范围见[复杂对象与语义核对](../../software-docs/references/roundtrip.md)。五项示例规则和人工对象核查方法见 [verify_campaign.py](verify_campaign.py)。

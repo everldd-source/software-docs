@@ -95,6 +95,35 @@ class NativeObjects(unittest.TestCase):
         tail.italic = True
         self.assertNotEqual(observed(doc, "P/A/J"), before)
 
+    def test_style_definition_only(self):
+        from objects import query
+
+        doc = Document(self.old)
+        p = query(regions(doc, "P/A/J")["card"], ".//w:p")[0]
+        p.get_or_add_pPr().append(el("pStyle", val="Heading1"))
+        doc.save(self.old)
+        doc.save(self.new)
+        doc.styles["Heading 1"].font.italic = True
+        doc.save(self.edit)
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            transfer(*self.args)
+        self.assertFalse(self.out.exists())
+
+    def test_plain_recovery_flags_unmanaged_math(self):
+        from flow import recover
+        from sample import META
+        from word import generate
+
+        md = self.old.with_suffix(".md")
+        md.write_text("<!-- block:3 -->\n# 3 说明\n\n重量。\n", encoding="utf8")
+        original = self.old.with_name("plain.docx")
+        generate(md, META, original)
+        d = Document(original)
+        d.paragraphs[-1]._p.append(OxmlElement("m:oMath"))
+        d.save(self.edit)
+        report = recover(md, original, self.edit, self.out.with_suffix(".md"))
+        self.assertEqual(report["review_original_objects"], ["3"])
+
     def test_both_changed(self):
         example(self.new, "green")
         with self.assertRaisesRegex(ValueError, "冲突"):

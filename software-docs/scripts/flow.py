@@ -71,7 +71,9 @@ def view(path, keys, *, simple_tables=False, captions=False):
                 current = marks[0]
                 sections[current] = [p.text, []]
             elif current:
-                if captions and p.style.name == "Caption":
+                if simple_tables and node.xpath(".//m:oMath|.//w:pict"):
+                    sections[current][1].append(None)
+                elif captions and p.style.name == "Caption":
                     caption = p.text
                     if simple_tables and "SEQ 表" in "".join(
                         node.xpath(".//w:instrText/text()")
@@ -86,7 +88,7 @@ def view(path, keys, *, simple_tables=False, captions=False):
                     sections[current][1].append(p.text)
         elif current and node.tag == qn("w:tbl"):
             if simple_tables and node.xpath(
-                ".//w:vMerge|.//w:gridSpan|.//w:tbl|.//w:drawing|.//w:object|.//w:fldChar|.//w:sdt|.//w:hyperlink|.//w:tc[w:p[2]]"
+                ".//w:vMerge|.//w:gridSpan|.//w:tbl|.//w:drawing|.//w:object|.//w:fldChar|.//w:sdt|.//w:hyperlink|.//w:tc[w:p[2]]|.//m:oMath|.//w:pict"
             ):
                 sections[current][1].append(None)
                 continue

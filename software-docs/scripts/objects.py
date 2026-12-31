@@ -220,9 +220,19 @@ def transfer(old, human, fresh, scope, out):
         first, left, right = (
             signature(d, node) for d, node in ((a, x[key]), (b, y[key]), (c, z[key]))
         )
-        if first == left or left == right:
+        if first == left:
+            # A named style can be edited without touching document.xml.
+            before = styles(a, x[key])
+            edited = styles(b, y[key])
+            if edited != before and edited != styles(c, y[key]):
+                conflicts.append(key)
             continue
-        if first != right or styles(b, y[key]) != styles(c, y[key]):
+        if styles(b, y[key]) != styles(c, y[key]):
+            conflicts.append(key)
+            continue
+        if left == right:
+            continue
+        if first != right:
             conflicts.append(key)
             continue
         take.append(key)
