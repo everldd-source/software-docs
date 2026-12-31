@@ -1,0 +1,13 @@
+/build/
+/dist/
+__pycache__/
+*.py[cod]
+*.pdf
+*.docx
+*.dotx
+*.docm
+*.env
+~$*
+/local/
+/clients/
+/projects/
