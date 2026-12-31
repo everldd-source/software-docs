@@ -1,0 +1,16 @@
+# 默认正式样式。可按客户单独保存一份覆盖项。
+font: 宋体
+latin: Times New Roman
+heading: 黑体
+size: 12
+line: 1.5
+table_size: 10.5
+shade: EAEAEA
+ink: '111111'
+margins: [25, 25, 25, 30]
+levels:
+  - [16, 18, 12]
+  - [14, 12, 6]
+  - [12, 9, 6]
+  - [12, 6, 3]
+  - [12, 6, 3]

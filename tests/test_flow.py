@@ -1,0 +1,216 @@
+"""Focused regression cases for replay, scope isolation and document preservation."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from docx import Document
+from docx.oxml.ns import qn
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "software-docs/scripts"))
+from flow import recover, validate_plan
+from forms import ALL, RECONFIRM, export_form, import_form, read, write
+from rules import PACK, audit, draft, impact, inspect_doc, merge
+from sample import META, example
+from word import generate
+
+
+def edit_form(source, target, values):
+    doc = Document(source)
+    for s in doc._element.xpath("//w:sdt"):
+        tag = s.find(qn("w:sdtPr")).find(qn("w:tag")).get(qn("w:val"))
+        if tag in values:
+            next(s.find(qn("w:sdtContent")).iter(qn("w:t"))).text = values[tag]
+    doc.save(target)
+
+
+class RoundTrip(unittest.TestCase):
+    def setUp(self):
+        folder = ROOT / "build/tests"
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=folder)
+        self.addCleanup(tmp.cleanup)
+        self.path = d = Path(tmp.name)
+        example(d)
+        self.db = d / "facts.yaml"
+        self.form = d / "review.docx"
+        self.edit = d / "edited.docx"
+
+    def test_preview_apply_replay(self):
+        edit_form(self.form, self.edit, {"s:REQ-002": RECONFIRM, "v:REQ-002": "当前页"})
+        original = self.db.read_bytes()
+        self.assertEqual(len(import_form(self.db, self.edit)["changes"]), 1)
+        self.assertEqual(original, self.db.read_bytes())
+        self.assertEqual(import_form(self.db, self.edit, True)["written"], 1)
+        db = read(self.db)
+        self.assertEqual(db["facts"]["REQ-002"]["value"], "当前页")
+        db["facts"]["REQ-002"]["value"] = "新值"
+        write(self.db, db, replace=True)
+        self.edit.rename(self.path / "renamed.docx")
+        self.assertEqual(
+            import_form(self.db, self.path / "renamed.docx", True)["written"], 0
+        )
+        self.assertEqual(read(self.db)["facts"]["REQ-002"]["value"], "新值")
+
+    def test_cross_customer(self):
+        db = read(self.db)
+        db["client"] = "other"
+        for row in db["facts"].values():
+            row["scope"] = "other"
+        write(self.db, db, replace=True)
+        before = self.db.read_bytes()
+        with self.assertRaises(ValueError):
+            import_form(self.db, self.form, True)
+        self.assertEqual(before, self.db.read_bytes())
+        with self.assertRaises(ValueError):
+            validate_plan(dict(db, links={"1": ["UNKNOWN"]}), db)
+
+    def test_incremental_does_not_delete(self):
+        export_form(self.db, self.edit, "增量")
+        doc = Document(self.edit)
+        self.assertEqual(len(doc.tables), 1)
+        self.assertEqual(len(doc.tables[0].rows), 2)
+        self.assertEqual(import_form(self.db, self.edit, True)["written"], 0)
+        self.assertEqual(len(read(self.db)["facts"]), 5)
+
+    def test_stale_bulk(self):
+        db = read(self.db)
+        db["facts"]["REQ-001"]["value"] = "已更新"
+        write(self.db, db, replace=True)
+        edit_form(self.form, self.edit, {"all": ALL[1]})
+        out = import_form(self.db, self.edit, True)
+        self.assertEqual(out["written"], 1)
+        self.assertEqual(out["pending"][0][0], "REQ-001")
+        self.assertEqual(read(self.db)["facts"]["REQ-001"]["status"], "待确认")
+
+    def test_duplicate(self):
+        from copy import deepcopy
+
+        doc = Document(self.form)
+        item = doc._element.xpath("//w:sdt")[0]
+        item.addnext(deepcopy(item))
+        doc.save(self.edit)
+        with self.assertRaises(ValueError):
+            import_form(self.db, self.edit, True)
+
+    def test_two_upgrades(self):
+        a = "<!-- block:1 -->\n# 1 标识\n\n首句\n\n删除句\n\n事实1\n"
+        b = a.replace("首句", "改句").replace("删除句\n\n", "")
+        c = a.replace("事实1", "事实2")
+        first, issues = merge(a, b, c)
+        self.assertFalse(issues)
+        second, issues = merge(
+            c, first.replace("改句", "改句\n增句"), c.replace("事实2", "事实3")
+        )
+        self.assertFalse(issues)
+        self.assertIn("改句", second)
+        self.assertIn("事实3", second)
+        self.assertEqual(second.count("增句"), 1)
+        self.assertNotIn("删除句", second)
+        self.assertEqual(merge(a, b, a.replace("首句", "其他修改"))[1], ["1"])
+
+    def test_template_change(self):
+        style = self.path / "style.yaml"
+        write(style, {"font": "仿宋"})
+        generate(self.path / "sample.md", META, self.edit, style)
+        self.assertEqual(
+            inspect_doc(self.edit)["body_digest"],
+            inspect_doc(self.path / "layout.docx")["body_digest"],
+        )
+        self.assertEqual(
+            Document(self.edit)
+            .styles["Normal"]
+            .element.rPr.rFonts.get(qn("w:eastAsia")),
+            "仿宋",
+        )
+
+    def test_recover_paragraph(self):
+        src = self.path / "layout.docx"
+        doc = Document(src)
+        p = next(p for p in doc.paragraphs if "资料管理员每天" in p.text)
+        p.text = p.text.replace("每天", "定期")
+        doc.save(self.edit)
+        out = self.path / "human.md"
+        report = recover(self.path / "sample.md", src, self.edit, out)
+        self.assertIn("资料管理员定期", out.read_text(encoding="utf8"))
+        self.assertIn("2", report["review_original_objects"])
+
+    def test_all_document_types(self):
+        pack = read(PACK)["documents"]
+        self.assertEqual(
+            [v["ref"][0] for v in pack.values()], list("ABCDEFGHIJKLMNOPQRST")
+        )
+        for code in pack:
+            with self.subTest(code=code):
+                md = self.path / (code + ".md")
+                dest = md.with_suffix(".docx")
+                md.write_text(draft(code, {}), encoding="utf8")
+                generate(md, dict(META, title=pack[code]["ref"][3]), dest)
+                report = audit(code, {}, dest)
+                self.assertEqual(report["issues"], ["有占位或引用错误"])
+                self.assertEqual(report["headings"][0], "范围")
+                self.assertEqual(report["headings"][-1], "注释")
+
+    def test_original_template(self):
+        doc = Document()
+        doc.add_paragraph("{{name}}")
+        doc.add_paragraph("{{BODY}}")
+        doc.add_paragraph("专属结束语")
+        template = self.path / "template.docx"
+        doc.save(template)
+        generate(self.path / "sample.md", META, self.edit, template=template)
+        output = Document(self.edit)
+        self.assertEqual(output.paragraphs[0].text, META["name"])
+        self.assertEqual(output.paragraphs[-1].text, "专属结束语")
+        self.assertEqual(len(output.tables), 3)
+        self.assertIn("软件能力需求", [p.text for p in output.paragraphs])
+
+    def test_tracked_change(self):
+        from docx.oxml import OxmlElement
+
+        doc = Document(self.form)
+        doc.paragraphs[0]._p.append(OxmlElement("w:ins"))
+        doc.save(self.edit)
+        with self.assertRaisesRegex(ValueError, "未决修订"):
+            import_form(self.db, self.edit, True)
+
+    def test_scope(self):
+        from forms import library
+
+        db = read(self.db)
+        db["facts"]["REQ-002"]["scope"] = "wrong"
+        write(self.db, db, replace=True)
+        with self.assertRaisesRegex(ValueError, "越界来源"):
+            library(self.db)
+
+    def test_dynamic_case(self):
+        plan = {
+            "items": {
+                "3": {"T1": "登录"},
+                "4": {"T1": "登录"},
+                "4.T1": {"C1": "有效输入", "C2": "无效输入"},
+            }
+        }
+        md = draft("STD", plan)
+        self.assertIn("4.1.2.6 测试规程", md)
+        self.assertIn("4.T1.C2.6", md)
+        self.assertNotIn("【待补】测试用例", md)
+
+    def test_cut_and_impact(self):
+        md = draft("SRS", {"cut": {"3.3": "无外部接口"}})
+        self.assertIn("本条无内容。无外部接口", md)
+        self.assertNotIn("3.3.1", md)
+        after = read(self.db)
+        after["facts"]["REQ-001"]["value"] = "变化"
+        after["facts"]["REQ-003"]["depends"] = ["REQ-001"]
+        write(self.path / "after.yaml", after)
+        p = self.path / "plan.yaml"
+        write(p, {"links": {"3.1": ["REQ-003"], "4": ["ID-01"]}})
+        report = impact(self.db, self.path / "after.yaml", [p])
+        self.assertEqual(report["review"][str(p)], ["3.1"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
