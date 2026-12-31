@@ -32,6 +32,16 @@ NOTES = [
 ]
 
 
+def equation(value):
+    eq = OxmlElement("m:oMath")
+    term = OxmlElement("m:r")
+    text = OxmlElement("m:t")
+    text.text = value
+    term.append(text)
+    eq.append(term)
+    return eq
+
+
 def revise(doc, client, letter, n):
     require(not doc._element.body.xpath(".//w:sdt"), "客户稿含预设控件")
     table = doc.tables[1]
@@ -44,21 +54,22 @@ def revise(doc, client, letter, n):
         image = query(table._tbl, ".//a:blip")[0]
         rid, _ = doc.part.get_or_add_image(marker(color))
         image.set(qn("r:embed"), rid)
-        query(table._tbl, ".//m:t")[0].text = "5 kg = 5000 g"
+        query(table._tbl, ".//m:oMath")[0].getparent().replace(
+            query(table._tbl, ".//m:oMath")[0], equation("5 kg = 5000 g")
+        )
         next_p = Paragraph(table._tbl.getnext(), doc)
         p = next_p.insert_paragraph_before(NOTES[ord(letter) - 65], "SD Body")
         p.paragraph_format.space_before = Pt(5)
         p.add_run("　换算示例　")
-        eq = OxmlElement("m:oMath")
-        term = OxmlElement("m:r")
-        text = OxmlElement("m:t")
-        text.text = "1250 g = 1.25 kg"
-        term.append(text)
-        eq.append(term)
-        p._p.append(eq)
+        p._p.append(equation("1250 g = 1.25 kg"))
     else:
         table.cell(1, 0).paragraphs[0].add_run("　逐盒核实").italic = True
         p = Paragraph(table._tbl.getnext(), doc)
         require(NOTES[ord(letter) - 65] in p.text, "上轮文字丢失")
-        query(p._p, ".//m:t")[0].text = "2500 g = 2.5 kg"
+        # Word may split a single equation into several math runs.
+        (old,) = query(p._p, "./m:oMath")
+        require(
+            "".join(query(old, ".//m:t/text()")) == "1250 g = 1.25 kg", "上轮公式变化"
+        )
+        p._p.replace(old, equation("2500 g = 2.5 kg"))
         p.add_run("　已复读。").bold = True
