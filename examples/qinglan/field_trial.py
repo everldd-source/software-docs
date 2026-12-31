@@ -62,6 +62,14 @@ def revise(doc, client, letter, n):
         p.paragraph_format.space_before = Pt(5)
         p.add_run("　换算示例　")
         p._p.append(equation("1250 g = 1.25 kg"))
+    elif n == 6:
+        p = Paragraph(table._tbl.getnext(), doc)
+        (old,) = query(p._p, "./m:oMath")
+        require(
+            "".join(query(old, ".//m:t/text()")) == "2500 g = 2.5 kg", "二轮换算变化"
+        )
+        p._p.replace(old, equation("3750 g = 3.75 kg"))
+        p.add_run("　换班复查。").italic = True
     else:
         table.cell(1, 0).paragraphs[0].add_run("　逐盒核实").italic = True
         p = Paragraph(table._tbl.getnext(), doc)

@@ -270,10 +270,9 @@ def batch(manifest_path, pack=PACK):
             if observed(Document(docx), scope) != objects[code]:
                 errors.append("人工对象或媒体与已确认稿不一致")
         if native:
-            from unmarked import snapshot
+            from attachments import confirm
 
-            if snapshot(Document(docx)) != native[code]:
-                errors.append("无标记对象与批准稿不符")
+            confirm(docx, Document(docx), native[code], errors)
         if ref["layout"] == "native":
             errors.extend(native_layout(docx, pdf, order))
         elif ref["layout"] == "customer":

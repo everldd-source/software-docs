@@ -139,6 +139,7 @@ def verify(work, client, n, dest):
                 3: ("TC04", 1, "DUP", "SAME"),
                 4: ("TC05", 2, "VOID", "NULL"),
                 5: ("TC04", 1, "SAME", "HELD"),
+                6: ("TC05", 2, "NULL", "EMPTY"),
             }[n]
         ],
         "软件行为变化超出约定",
@@ -154,7 +155,24 @@ def verify(work, client, n, dest):
     folder = work / "rendered"
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         scratch = Path(tmp)
-        reports = check_set(scratch, folder, log)
+        extended = (work / "decisions").is_dir()
+        approved = {}
+        if extended:
+            from unmarked import proposal
+
+            for code, spec in PACKET.items():
+                filename = spec["ref"][0] + "-" + code + ".docx"
+                manual = work / "human" / filename
+                proof = json.loads(
+                    (work / "decisions" / (code + ".json")).read_text("utf8")
+                )
+                record = proposal(
+                    prior / "auto" / filename, manual, work / "auto" / filename
+                )
+                record["approved"] = True
+                require(proof == record, "批准证据过期")
+                approved[code] = snapshot(Document(manual))
+        reports = check_set(scratch, folder, log, approved=approved)
         require(not any(r["issues"] for r in reports.values()), "分册核查异常")
         expected = {}
         for name in reports:
@@ -167,7 +185,7 @@ def verify(work, client, n, dest):
                 "human": manual,
                 "fresh": work / "auto" / filename,
                 "original": prior / "auto" / filename,
-                "source": prior / ("rendered" if n in (3, 5) else "auto") / filename,
+                "source": prior / ("rendered" if n in (3, 5, 6) else "auto") / filename,
             }.items():
                 require(sha(source) == entry[which], "三方输入变化 " + which)
             doc = Document(scratch / filename)
@@ -182,12 +200,31 @@ def verify(work, client, n, dest):
                     == snapshot(Document(work / "draft" / filename)),
                     "无标记改动未保留 " + code,
                 )
-                item, addition = expected[code]
+                item, addition = expected[code][:2]
+                if extended:
+                    from hashlib import sha256
+
+                    from complex_trial import workbook
+
+                    sheet = expected[code][2]
+                    blob = workbook(f"{client} / {code} / 第{n - 3}次核对")
+                    require(
+                        sheet["attachments"][0]["xlsx"] == sha256(blob).hexdigest()
+                        and sheet["floating"][0]["positionH"]
+                        == ["column", "posOffset", str((100 + 7 * (n - 4)) * 36000)],
+                        "附件内容或浮动位置不符",
+                    )
                 require(
                     NOTES[ord(name[0]) - 65] in addition["paragraphs"][0]
                     and addition["math"]
-                    == (["1250 g = 1.25 kg"] if n == 4 else ["2500 g = 2.5 kg"])
-                    and addition["paragraphs"][0].count("已复读") == n - 4,
+                    == [
+                        {
+                            4: "1250 g = 1.25 kg",
+                            5: "2500 g = 2.5 kg",
+                            6: "3750 g = 3.75 kg",
+                        }[n]
+                    ]
+                    and addition["paragraphs"][0].count("已复读") == int(n >= 5),
                     "新增段落或公式错配",
                 )
                 note = "值班复读" if client == "lake" else "交班确认"
@@ -208,7 +245,7 @@ def verify(work, client, n, dest):
             text = "".join(item["paragraphs"])
             require(
                 text.count(note) == 1
-                and text.count(italic) == n % 2
+                and text.count(italic) == (n % 2 if n < 5 else 1)
                 and item["spans"] == ["2"]
                 and item["math"] == ["5 kg = 5000 g"]
                 and len(item["media"]) == 1
@@ -222,7 +259,7 @@ def verify(work, client, n, dest):
                 ),
                 "强调格式丢失",
             )
-            if n % 2:
+            if n % 2 or n == 6:
                 require(
                     any(
                         italic in v and props.get("i") == "1"
@@ -244,6 +281,25 @@ def verify(work, client, n, dest):
             )
             with pymupdf.open(folder / (name + ".pdf")) as pdf:
                 pages = ["".join(p.get_text().split()) for p in pdf]
+                if extended:
+                    page = pdf[1]
+                    boxes = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+                    x = (margin + 100 + 7 * (n - 4)) * 72 / 25.4
+                    require(
+                        "随附交接单" in pages[1]
+                        and len(boxes) == 3
+                        and sum(
+                            abs(b.x0 - x) < 1.5 and abs(b.width - 20 * 72 / 25.4) < 1
+                            for b in boxes
+                        )
+                        == 1
+                        and all(
+                            page.rect.contains(b)
+                            and not any(b.intersects(other) for other in boxes[j + 1 :])
+                            for j, b in enumerate(boxes)
+                        ),
+                        "浮图或附件落页异常 " + name,
+                    )
                 require(
                     label in pages[0]
                     and all(label in page for page in pages[1:])
@@ -298,6 +354,33 @@ def verify(work, client, n, dest):
                 doc.save(bad)
                 require(snapshot(Document(bad)) != expected[code], "未检出公式篡改")
                 negative[code] = "无标记公式篡改已检出"
+                if extended:
+                    from complex_trial import workbook
+
+                    for kind in ("浮图移位", "预览替换", "附件替换"):
+                        changed_doc = Document(scratch / (name + ".docx"))
+                        node = query(changed_doc._element, ".//w:object")[0]
+                        if kind == "浮图移位":
+                            query(changed_doc._element, ".//wp:posOffset")[
+                                0
+                            ].text = "777"
+                        elif kind == "预览替换":
+                            node[-2][0].set(
+                                qn("r:id"),
+                                query(changed_doc._element, ".//a:blip")[0].get(
+                                    qn("r:embed")
+                                ),
+                            )
+                        else:
+                            rid = node[-1].get(qn("r:id"))
+                            changed_doc.part.rels[rid].target_part._blob = workbook(
+                                "其他批次"
+                            )
+                        changed_doc.save(bad)
+                        require(
+                            snapshot(Document(bad)) != expected[code], kind + "漏检"
+                        )
+                        negative[code] += "、" + kind + "已检出"
                 continue
             target = next(p for p in doc.paragraphs if "VOID" in p.text)
             target.text = target.text.replace("VOID", "MISS")
@@ -327,6 +410,8 @@ def verify(work, client, n, dest):
         )
         report = summary(reports, log)
         report += f"\n## {label} · {result['batch']}\n\n全套核对 {sum(r['fields'] for r in result['documents'].values())} 处绑定，{semantic_note}。各册人工交接表按合并关系、文字格式、公式和实际图片内容比对。详细位置见证据目录 batch.json。\n\nSTR 两个零实例组保留待核标记。未做正式签署。语义核查范围以对应记录为准。反例测试与交付件分离。\n"
+        if extended:
+            report += "\n逐册比对浮动图、预览及内嵌工作簿，核对交接页图片数量、边界与水平位置。附件仅含模拟交接标识。公式、浮动位置、预览与附件替换反例见证据目录演练记录。\n"
         (package / "核查报告.md").write_text(report, encoding="utf8")
         dump(
             package / "证据/演练.json",
@@ -355,7 +440,7 @@ def verify(work, client, n, dest):
 
 if __name__ == "__main__":
     root, c, version, out = sys.argv[1:]
-    require(c in PROFILES and version in {"2", "3", "4", "5"}, "演练参数无效")
+    require(c in PROFILES and version in {"2", "3", "4", "5", "6"}, "演练参数无效")
     base = Path(root).resolve() / c / version
     fixture(base, c, int(version))
     verify(base, c, int(version), Path(out).resolve())

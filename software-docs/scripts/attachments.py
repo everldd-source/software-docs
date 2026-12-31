@@ -345,3 +345,15 @@ def position(anchor):
         ]
     require(len(result["extent"]) == 1, "浮图尺寸待核")
     return result
+
+
+def confirm(path, doc, approved, issues):
+    """Clear only exact native attachment findings after matching the approved draft."""
+    from unmarked import snapshot
+
+    if snapshot(doc) != approved:
+        issues.append("无标记对象与批准稿不符")
+        return
+    if any(item.get("attachments") for item in approved):
+        allowed = approved_issues(path, doc)
+        issues[:] = [issue for issue in issues if issue not in allowed]

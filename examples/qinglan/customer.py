@@ -87,6 +87,7 @@ def apply_template(path, meta, theme, client, edition):
             (3, "修订重复登记返回码"),
             (4, "调整空查询应答"),
             (5, "调整同号应答"),
+            (6, "修订未命中提示"),
         ]
         if edition >= i
     ]

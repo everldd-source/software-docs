@@ -31,6 +31,7 @@ EDITION = {
     ("VOID", "SAME"): 3,
     ("NULL", "SAME"): 4,
     ("NULL", "HELD"): 5,
+    ("EMPTY", "HELD"): 6,
 }[(MISSING, DUPLICATE)]
 UPDATED = EDITION > 0
 VERSION, RELEASE, BASE = f"V1.{EDITION}", f"R{EDITION + 1:02}", f"BL{EDITION + 1:02}"

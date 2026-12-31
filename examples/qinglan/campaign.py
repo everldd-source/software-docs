@@ -18,7 +18,7 @@ from word import save
 
 def fixture(path, client, n):
     # Recreate only known, versioned demo sources. No code from user documents.
-    require(client in PROFILES and n in (1, 2, 3, 4, 5), "未知演练批次")
+    require(client in PROFILES and n in (1, 2, 3, 4, 5, 6), "未知演练批次")
     for name in ("contract.md", "ql.py", "qualify.py", "scale.hex"):
         data = (EX / name).read_bytes()
         if name != "scale.hex":
@@ -27,9 +27,9 @@ def fixture(path, client, n):
             )
             data = data.replace(b"MISS", b"NONE" if n == 1 else b"VOID")
             if n >= 3:
-                data = data.replace(b"DUP", b"HELD" if n == 5 else b"SAME")
+                data = data.replace(b"DUP", b"HELD" if n >= 5 else b"SAME")
             if n >= 4:
-                data = data.replace(b"VOID", b"NULL")
+                data = data.replace(b"VOID", b"EMPTY" if n == 6 else b"NULL")
         target = path / name
         if not target.exists():
             with target.open("xb") as f:
@@ -44,9 +44,9 @@ def fixture(path, client, n):
     qualify.CLIENT = client
 
 
-def prepare(root, client, n, *, plain=False):
+def prepare(root, client, n, *, plain=False, extended=False):
     first = 3 if plain else 1
-    require(n in range(first, first + 3), "轮次不符")
+    require(n in range(first, first + (4 if extended else 3)), "轮次不符")
     work = root / client / str(n)
     work.mkdir(parents=True)
     fixture(work, client, n)
@@ -66,9 +66,9 @@ def prepare(root, client, n, *, plain=False):
     require(
         books.EDITION == n
         and log["steps"][-1]["stdout"].strip()
-        == {1: "NONE", 2: "VOID", 3: "VOID", 4: "NULL", 5: "NULL"}[n]
+        == {1: "NONE", 2: "VOID", 3: "VOID", 4: "NULL", 5: "NULL", 6: "EMPTY"}[n]
         and log["steps"][-3]["stdout"].strip()
-        == {1: "DUP", 2: "DUP", 3: "SAME", 4: "SAME", 5: "HELD"}[n],
+        == {1: "DUP", 2: "DUP", 3: "SAME", 4: "SAME", 5: "HELD", 6: "HELD"}[n],
         "返回码与本轮预期不同",
     )
     records(log)
@@ -92,14 +92,16 @@ def prepare(root, client, n, *, plain=False):
         "log": sha(logfile),
         "objects": {},
     }
+    if extended:
+        (work / "decisions").mkdir()
     for new in sorted((work / "auto").glob("*.docx")):
         code = new.stem[2:]
         original = prior / "auto" / new.name
-        source = prior / ("rendered" if n == first + 2 else "auto") / new.name
+        source = prior / ("rendered" if n >= first + 2 else "auto") / new.name
         key = scope(client, code)
         human = work / "human" / new.name
         d = Document(source)
-        if n == first + 2:
+        if n >= first + 2:
             previous = json.loads((prior / "migration.json").read_text("utf8"))[
                 "objects"
             ][code]
@@ -119,8 +121,26 @@ def prepare(root, client, n, *, plain=False):
             from unmarked import reconcile
 
             revise(d, client, new.name[0], n)
+            decision = None
+            if extended:
+                from hashlib import sha256
+
+                from complex_trial import annotate
+                from unmarked import proposal
+
+                payload = annotate(d, client, code, n)
             save(d, human)
-            moved = reconcile(original, human, new, dest)
+            if extended:
+                decision = proposal(original, human, new)
+                record = decision["candidates"][1]["rows"][-1]["content"]["attachments"]
+                require(
+                    len(record) == 1
+                    and record[0]["xlsx"] == sha256(payload).hexdigest(),
+                    "附件与模拟来源不一致",
+                )
+                decision["approved"] = True
+                dump(work / "decisions" / (code + ".json"), decision)
+            moved = reconcile(original, human, new, dest, decision=decision)
             require(len(moved["changes"]) == 1, "应有一组现场改动")
         else:
             edit(d, client, code, n)
@@ -142,7 +162,7 @@ if __name__ == "__main__":
     task, folder, client, edition = sys.argv[1:]
     root = Path(folder).resolve()
     n = int(edition)
-    if task in ("prepare", "unmarked"):
-        prepare(root, client, n, plain=task == "unmarked")
+    if task in ("prepare", "unmarked", "extended"):
+        prepare(root, client, n, plain=task != "prepare", extended=task == "extended")
     else:
         raise ValueError(task)

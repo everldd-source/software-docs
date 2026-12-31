@@ -255,7 +255,7 @@ def dump(data):
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-def check_set(work, folder, log, plans=None):
+def check_set(work, folder, log, plans=None, *, approved=None):
     db = work / "facts.json"
     db.write_text(dump(library_data(log)), encoding="utf8")
     reports = {}
@@ -273,6 +273,10 @@ def check_set(work, folder, log, plans=None):
         report = verify(code, db, planpath, docx, pdf)
         issues = report["issues"]
         doc = Document(docx)
+        if approved:
+            from attachments import confirm
+
+            confirm(docx, doc, approved[code], issues)
         if VERSION != "V1.0" and any(
             stale in p.text
             for p in doc.paragraphs
