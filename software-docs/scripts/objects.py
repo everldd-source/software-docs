@@ -299,10 +299,15 @@ def transplant(source, target, content):
     for item, attr, data in dependencies(source, node):
         if item.tag == O + "OLEObject":
             pkg = target.part.package
-            if item.get("ProgID") == "Excel.Sheet.8":
+            if item.get("ProgID") in ("Excel.Sheet.8", "Package"):
                 from binary_sheet import OLE_TYPE, reconstruct
 
-                clean, _ = reconstruct(data)
+                if item.get("ProgID") == "Package":
+                    from data_package import reconstruct as rebuild_package
+
+                    clean, _, _ = rebuild_package(data)
+                else:
+                    clean, _ = reconstruct(data)
                 book = Part(
                     pkg.next_partname("/word/embeddings/oleObject%d.bin"),
                     OLE_TYPE,

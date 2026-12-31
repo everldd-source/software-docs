@@ -206,7 +206,25 @@ def verify(work, client, n, dest):
 
                     from complex_trial import workbook
 
-                    native = len(expected[code]) == 4
+                    packets = len(expected[code]) == 5
+                    native = len(expected[code]) in (4, 5)
+                    if packets:
+                        from packet_trial import materials
+
+                        files = expected[code][4]["attachments"]
+                        require(
+                            [(f["name"], f["text"].encode()) for f in files]
+                            == list(materials(client, code, n).items()),
+                            "交接附件内容不符",
+                        )
+                        nodes = expected[code][3]["floating"][0]["drawing"]["children"][
+                            0
+                        ]["children"][0]["children"]
+                        require(
+                            nodes[0]["kind"] == ["triangle", "hexagon", "plus"][n - 4]
+                            and nodes[1]["text"] == ["登记"],
+                            "缩放子组不符",
+                        )
                     if native:
                         last = expected[code][3]
                         caption = ["初次交接", "再次复核", "终次复核"][
@@ -320,7 +338,8 @@ def verify(work, client, n, dest):
                     x = (margin + 100 + 7 * (n - 4)) * 72 / 25.4
                     require(
                         "随附交接单" in pages[1]
-                        and len(boxes) == (6 if native else 3)
+                        and len(boxes) == (8 if packets else 6 if native else 3)
+                        and (not packets or "交接附件" in pages[1])
                         and (
                             not native
                             or ("登记核对" + "".join(caption.split())) in pages[1]
@@ -418,7 +437,7 @@ def verify(work, client, n, dest):
                             snapshot(Document(bad)) != expected[code], kind + "漏检"
                         )
                         negative[code] += "、" + kind + "已检出"
-                    if len(expected[code]) == 4:
+                    if len(expected[code]) in (4, 5):
                         from binary_sheet import build, office_layout
                         from drawings import primary
 
@@ -427,7 +446,7 @@ def verify(work, client, n, dest):
                             body = primary(mutant._element.body)
                             group, textbox = query(body, ".//wp:anchor")[-2:]
                             if kind == "二进制替换":
-                                rid = query(body, ".//w:object")[-1][-1].get(qn("r:id"))
+                                rid = query(body, ".//w:object")[1][-1].get(qn("r:id"))
                                 mutant.part.rels[rid].target_part._blob = office_layout(
                                     build([["其他版本"]])
                                 )
@@ -440,6 +459,30 @@ def verify(work, client, n, dest):
                                 snapshot(Document(bad)) != expected[code], kind + "漏检"
                             )
                             negative[code] += "、" + kind + "已检出"
+                        if len(expected[code]) == 5:
+                            for index, label_name in [
+                                (2, "文本包替换"),
+                                (3, "CSV包替换"),
+                            ]:
+                                mutant = Document(scratch / (name + ".docx"))
+                                obj = query(mutant._element, ".//w:object")[index]
+                                part = mutant.part.rels[
+                                    obj[-1].get(qn("r:id"))
+                                ].target_part
+                                from data_package import build as make_package
+
+                                part._blob = make_package(
+                                    expected[code][4]["attachments"][index - 2]["name"],
+                                    b"changed",
+                                )
+                                mutant.save(bad)
+                                try:
+                                    snapshot(Document(bad))
+                                except ValueError as exc:
+                                    require("预览与数据不符" in str(exc), str(exc))
+                                else:
+                                    raise ValueError(label_name + "漏检")
+                                negative[code] += "、" + label_name + "已检出"
                 continue
             target = next(p for p in doc.paragraphs if "VOID" in p.text)
             target.text = target.text.replace("VOID", "MISS")

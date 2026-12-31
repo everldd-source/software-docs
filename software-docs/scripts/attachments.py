@@ -345,13 +345,13 @@ def embedded(doc, node):
         obj.tag == O + "OLEObject"
         and not len(obj)
         and obj.get("Type") == "Embed"
-        and obj.get("ProgID") in ("Excel.Sheet.12", "Excel.Sheet.8")
+        and obj.get("ProgID") in ("Excel.Sheet.12", "Excel.Sheet.8", "Package")
         and obj.get("DrawAspect") == "Content"
         and obj.get("ShapeID")
         and obj.get("ShapeID") == shape.get("id"),
         "只允许受支持的带预览内嵌数据表",
     )
-    if obj.get("ProgID") == "Excel.Sheet.8":
+    if obj.get("ProgID") in ("Excel.Sheet.8", "Package"):
         from binary_sheet import OLE_TYPE, reconstruct
 
         book = part(doc, obj, RID, RT.OLE_OBJECT)
@@ -360,6 +360,23 @@ def embedded(doc, node):
             and re.fullmatch(r"/word/embeddings/[^/]+\.bin", str(book.partname)),
             "二进制附件类型或路径错误",
         )
+        if obj.get("ProgID") == "Package":
+            import data_package
+
+            clean, name, payload = data_package.reconstruct(book.blob)
+            image = preview(doc, shape)
+            require(
+                image.blob == data_package.preview(name, payload),
+                "Package 预览与数据不符",
+            )
+            return {
+                "name": name,
+                "package": sha256(clean).hexdigest(),
+                "payload": sha256(payload).hexdigest(),
+                "text": payload.decode("utf8"),
+                "preview": sha256(image.blob).hexdigest(),
+                "size": shape.get("style"),
+            }
         clean, rows = reconstruct(book.blob)
         return {
             "xls": sha256(clean).hexdigest(),
@@ -391,7 +408,9 @@ def approved_issues(path, doc):
     for node in nodes:
         embedded(doc, node)
         kind = (
-            RT.OLE_OBJECT if node[-1].get("ProgID") == "Excel.Sheet.8" else RT.PACKAGE
+            RT.OLE_OBJECT
+            if node[-1].get("ProgID") in ("Excel.Sheet.8", "Package")
+            else RT.PACKAGE
         )
         names.add(str(part(doc, node[-1], RID, kind).partname).lstrip("/"))
     with ZipFile(path) as z:

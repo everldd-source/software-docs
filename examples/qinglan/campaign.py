@@ -45,7 +45,15 @@ def fixture(path, client, n):
 
 
 def prepare(
-    root, client, n, *, plain=False, extended=False, native=False, portfolio=False
+    root,
+    client,
+    n,
+    *,
+    plain=False,
+    extended=False,
+    native=False,
+    portfolio=False,
+    packets=False,
 ):
     first = 3 if plain else 1
     require(n in range(first, first + (4 if extended else 3)), "轮次不符")
@@ -135,10 +143,22 @@ def prepare(
                     from drawing_trial import revise_native
 
                     binary = revise_native(d, client, code, n, portfolio=portfolio)
+                    if packets:
+                        import packet_trial
+
+                        evidence = packet_trial.revise(d, client, code, n)
             save(d, human)
             if extended:
                 decision = proposal(original, human, new)
                 rows = decision["candidates"][1]["rows"]
+                if packets:
+                    actual = rows[-1]["content"]["attachments"]
+                    require(
+                        [(v["name"], v["text"].encode()) for v in actual]
+                        == list(evidence.items()),
+                        "交接包错配",
+                    )
+                    rows = rows[:-1]
                 if native:
                     require(
                         rows[-1]["content"]["attachments"][0]["xls"]
@@ -175,15 +195,16 @@ if __name__ == "__main__":
     task, folder, client, edition = sys.argv[1:]
     root = Path(folder).resolve()
     n = int(edition)
-    if task in ("prepare", "unmarked", "extended", "native", "portfolio"):
+    if task in ("prepare", "unmarked", "extended", "native", "portfolio", "packets"):
         prepare(
             root,
             client,
             n,
             plain=task != "prepare",
-            extended=task in ("extended", "native", "portfolio"),
-            native=task in ("native", "portfolio"),
-            portfolio=task == "portfolio",
+            extended=task in ("extended", "native", "portfolio", "packets"),
+            native=task in ("native", "portfolio", "packets"),
+            portfolio=task in ("portfolio", "packets"),
+            packets=task == "packets",
         )
     else:
         raise ValueError(task)

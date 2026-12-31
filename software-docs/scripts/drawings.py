@@ -109,6 +109,14 @@ PRESETS = {
     "leftArrow": "66",
     "chevron": "55",
     "diamond": "4",
+    "triangle": "5",
+    "hexagon": "9",
+    "pentagon": "56",
+    "parallelogram": "7",
+    "downArrow": "67",
+    "upArrow": "68",
+    "octagon": "10",
+    "plus": "11",
     "ellipse": "oval",
     "roundRect": "roundrect",
 }
@@ -132,17 +140,55 @@ def geometry(anchor):
         "图形定位待核",
     )
 
-    def read(e, depth):
-        require(depth <= 5, "图形嵌套过深")
+    def read(e, depth, frame):
+        require(depth <= 7, "图形嵌套过深")
         group = e.tag in (WPG + "wgp", WPG + "grpSp")
         properties = e.find(WPG + "grpSpPr" if group else WPS + "spPr")
         require(properties is not None, "缺少图形属性")
         trans = properties.find(qn("a:xfrm"))
         require(trans is not None and len(trans) == (4 if group else 2), "图形变换异常")
+        from fractions import Fraction
+
+        expected = ["off", "ext", "chOff", "chExt"] if group else ["off", "ext"]
+        require(
+            [v.tag for v in trans] == [qn("a:" + k) for k in expected],
+            "图元变换顺序异常",
+        )
+
+        def coords(node, keys):
+            require(
+                all(
+                    node.get(k, "").lstrip("-").isdigit() and len(node.get(k)) <= 12
+                    for k in keys
+                ),
+                "图元坐标异常",
+            )
+            return [int(node.get(k)) for k in keys]
+
+        offset = coords(trans[0], ("x", "y"))
+        extent = coords(trans[1], ("cx", "cy"))
+        require(min(extent) > 0, "图元尺寸无效")
+        absolute = []
+        for axis, (origin, scale, low, limit) in enumerate(frame):
+            start = origin + offset[axis] * scale
+            stop = start + extent[axis] * scale
+            require(low <= start < stop <= limit, "图元复合变换后越界")
+            absolute.append((start, stop))
         out = {"transform": [dict(v.attrib) for v in trans]}
         if group:
+            child_origin = coords(trans[2], ("x", "y"))
+            child_size = coords(trans[3], ("cx", "cy"))
+            require(min(child_size) > 0, "组合坐标系无效")
+            child_frame = []
+            for axis, (start, stop) in enumerate(absolute):
+                scale = Fraction(stop - start, child_size[axis])
+                child_frame.append(
+                    (start - child_origin[axis] * scale, scale, start, stop)
+                )
             children = [
-                read(v, depth + 1) for v in e if v.tag in (WPS + "wsp", WPG + "grpSp")
+                read(v, depth + 1, child_frame)
+                for v in e
+                if v.tag in (WPS + "wsp", WPG + "grpSp")
             ]
             require(
                 2 <= len(children) <= 32
@@ -177,7 +223,9 @@ def geometry(anchor):
             ]
         return out
 
-    return read(data[0], 0)
+    size = anchor.find(qn("wp:extent"))
+    require(size is not None, "图形外框缺失")
+    return read(data[0], 0, [(0, 1, 0, int(size.get(k, "0"))) for k in ("cx", "cy")])
 
 
 def shadow(value):
