@@ -91,3 +91,37 @@ foreach ($client in 'lake','pine') {
 - 首轮程序模拟人工更换交接表图片、修改公式并添加彩色粗体说明。次轮使用上轮经 Word 保存的成品继续添加斜体说明。三方输入和日志保留在测试目录。两轮都对 20 类成品检查章节、字段、追踪、客户标识和受保护对象。
 - 每批 ZIP 内含核查报告、模板和实际执行记录。另在临时副本逐册错改返回值和公式，保留错误定位，避免反例进入交付稿。解压后可用 `python -B software-docs/scripts/acceptance.py 解压目录/manifest.json` 复查。STR 异常和偏差两个零实例组待人工判断，预期退出码为 2。
 - 适用范围见[复杂对象与语义核对](../../software-docs/references/roundtrip.md)。五项示例规则和人工对象核查方法见 [verify_campaign.py](verify_campaign.py)。
+
+## 无标记客户稿与自由文本复核
+
+从两套独立的 V1.3 纯自动稿开始。V1.4 将查询未命中从 VOID 改为 NULL。V1.5 将重复登记从 SAME 改为 HELD。保留每一轮的自动稿和人工稿，第二轮在 Word 重存的上一轮成品上继续修改。检查交接表、图片、表内公式及新增公式。按上节环境在全新目录运行。
+
+```powershell
+$ex = Join-Path $PWD 'examples/qinglan'
+$work = Join-Path $PWD 'build/tests/qinglan-unmarked'
+$dest = Join-Path $work '候选包'
+foreach ($client in 'lake','pine') {
+    foreach ($n in 3,4,5) {
+        python -B "$ex/campaign.py" unmarked $work $client $n
+        if ($LASTEXITCODE) { throw '无标记迁移失败' }
+        if ($n -eq 3) { continue }
+        $dir = Join-Path $work "$client/$n"
+        pwsh -NoProfile -STA -File software-docs/scripts/render.ps1 -Batch -InputDoc "$dir/draft" -OutputDoc "$dir/rendered"
+        if ($LASTEXITCODE) { throw 'Word 渲染失败' }
+        python -B "$ex/verify_campaign.py" $work $client $n $dest
+        if ($LASTEXITCODE) { throw '版本复核失败' }
+    }
+}
+foreach ($zip in Get-ChildItem -LiteralPath $dest -Filter '*.zip') {
+    python -B software-docs/scripts/reading.py $zip.FullName "$dest/$($zip.BaseName)-分段.json"
+    if ($LASTEXITCODE) { throw '提取失败' }
+}
+```
+
+由运行 Skill 的模型按[开放语义核对](../../software-docs/references/reading.md)逐包阅读分段和来源，生成各自的判读文件。发现问题时回到生成源整改，重新核对新版原文。以下以一包为例，每个客户和版本都要使用对应的判读文件。示例保留 STR 两个零实例组的人工核定项。
+
+```powershell
+$name = '澄湖资料中心-V1.4'
+python -B "$ex/check_trial.py" "$dest/$name.zip" "$dest/$name-判读.json" "dist/qinglan-unmarked/$name.zip"
+if ($LASTEXITCODE) { throw '判读复核或打包失败' }
+```
