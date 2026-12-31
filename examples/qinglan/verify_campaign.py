@@ -16,6 +16,7 @@ from baseline import require, sha
 from customer import PROFILES, scope
 from objects import observed, query, regions
 from semantics import audit_prose, statements
+from unmarked import snapshot
 
 
 def policies(docs):
@@ -111,6 +112,7 @@ def verify(work, client, n, dest):
     from review import check_set, load_log, summary
     from rules import blocks
 
+    plain = n >= 4
     form = work.parent / "template.docx"
     data = json.loads((work / "migration.json").read_text("utf8"))
     log = load_log(work / "run.json")
@@ -131,7 +133,14 @@ def verify(work, client, n, dest):
     ]
     require(
         changed
-        == ([("TC05", 2, "NONE", "VOID")] if n == 2 else [("TC04", 1, "DUP", "SAME")]),
+        == [
+            {
+                2: ("TC05", 2, "NONE", "VOID"),
+                3: ("TC04", 1, "DUP", "SAME"),
+                4: ("TC05", 2, "VOID", "NULL"),
+                5: ("TC04", 1, "SAME", "HELD"),
+            }[n]
+        ],
         "软件行为变化超出约定",
     )
     require(
@@ -158,30 +167,52 @@ def verify(work, client, n, dest):
                 "human": manual,
                 "fresh": work / "auto" / filename,
                 "original": prior / "auto" / filename,
-                "source": prior / ("rendered" if n == 3 else "auto") / filename,
+                "source": prior / ("rendered" if n in (3, 5) else "auto") / filename,
             }.items():
                 require(sha(source) == entry[which], "三方输入变化 " + which)
             doc = Document(scratch / filename)
-            expected[code] = observed(Document(manual), key)
-            require(
-                observed(doc, key)
-                == expected[code]
-                == observed(Document(work / "draft" / filename), key),
-                "人工稿未保留 " + code,
-            )
-            item = expected[code]["handover"]
+            if plain:
+                from field_trial import NOTES
+
+                expected[code] = snapshot(Document(manual))
+                require(
+                    not doc._element.body.xpath(".//w:sdt")
+                    and snapshot(doc)
+                    == expected[code]
+                    == snapshot(Document(work / "draft" / filename)),
+                    "无标记改动未保留 " + code,
+                )
+                item, addition = expected[code]
+                require(
+                    NOTES[ord(name[0]) - 65] in addition["paragraphs"][0]
+                    and addition["math"]
+                    == (["1250 g = 1.25 kg"] if n == 4 else ["2500 g = 2.5 kg"])
+                    and addition["paragraphs"][0].count("已复读") == n - 4,
+                    "新增段落或公式错配",
+                )
+                note = "值班复读" if client == "lake" else "交班确认"
+                italic = "逐盒核实"
+                initial = snapshot(Document(work / "auto" / filename))[0]
+            else:
+                expected[code] = observed(Document(manual), key)
+                require(
+                    observed(doc, key)
+                    == expected[code]
+                    == observed(Document(work / "draft" / filename), key),
+                    "人工稿未保留 " + code,
+                )
+                item = expected[code]["handover"]
+                note = "双人复读盒号" if client == "lake" else "交班复核原值"
+                italic = "逐项核实"
+                initial = observed(Document(work / "auto" / filename), key)["handover"]
             text = "".join(item["paragraphs"])
-            note = "双人复读盒号" if client == "lake" else "交班复核原值"
             require(
                 text.count(note) == 1
-                and text.count("逐项核实") == n - 2
+                and text.count(italic) == n % 2
                 and item["spans"] == ["2"]
                 and item["math"] == ["5 kg = 5000 g"]
                 and len(item["media"]) == 1
-                and item["media"]
-                != observed(Document(work / "auto" / filename), key)["handover"][
-                    "media"
-                ],
+                and item["media"] != initial["media"],
                 "合并表、公式或图片缺失",
             )
             require(
@@ -191,10 +222,10 @@ def verify(work, client, n, dest):
                 ),
                 "强调格式丢失",
             )
-            if n == 3:
+            if n % 2:
                 require(
                     any(
-                        "逐项核实" in v and props.get("i") == "1"
+                        italic in v and props.get("i") == "1"
                         for _, props, v in item["formatting"]
                     ),
                     "斜体丢失",
@@ -235,7 +266,9 @@ def verify(work, client, n, dest):
                         stale in body
                         for stale in (
                             ["MISS", "NONE", "BL02", "BL01"]
-                            + (["DUP"] if n == 3 else [])
+                            + (["DUP"] if n >= 3 else [])
+                            + (["VOID"] if n >= 4 else [])
+                            + (["SAME"] if n >= 5 else [])
                         )
                     )
                     for body in md.values()
@@ -243,14 +276,15 @@ def verify(work, client, n, dest):
                 "正文残留旧值",
             )
         package = scratch / "package"
-        rules = policies(PACKET)
+        rules = [] if plain else policies(PACKET)
         result = stage(
             package,
             scratch,
             folder,
             work / "run.json",
             reports,
-            objects=expected,
+            objects=None if plain else expected,
+            unmarked=expected if plain else None,
             semantics=rules,
             template=form,
         )
@@ -258,6 +292,13 @@ def verify(work, client, n, dest):
         for name in reports:
             code = name[2:]
             doc = Document(scratch / (name + ".docx"))
+            if plain:
+                query(doc.tables[1]._tbl, ".//m:t")[0].text = "5 kg = 500 g"
+                bad = scratch / "negative.docx"
+                doc.save(bad)
+                require(snapshot(Document(bad)) != expected[code], "未检出公式篡改")
+                negative[code] = "无标记公式篡改已检出"
+                continue
             target = next(p for p in doc.paragraphs if "VOID" in p.text)
             target.text = target.text.replace("VOID", "MISS")
             bad = scratch / "negative.docx"
@@ -278,9 +319,14 @@ def verify(work, client, n, dest):
                 "对象篡改漏检",
             )
             negative[code] = errors[0]
-        total = sum(len(r["hits"]) for r in result["semantics"].values())
+        total = sum(len(r["hits"]) for r in result.get("semantics", {}).values())
+        semantic_note = (
+            "自由文本由 Skill 另行逐段审阅，见配套语义报告"
+            if plain
+            else f"另按五项策略核对 {total} 处自由文本"
+        )
         report = summary(reports, log)
-        report += f"\n## {label} · {result['batch']}\n\n全套核对 {sum(r['fields'] for r in result['documents'].values())} 处绑定，另按五项策略核对 {total} 处自由文本。各册人工交接表按合并关系、文字格式、公式和实际图片内容比对。详细位置见证据目录 batch.json。\n\nSTR 两个零实例组保留待核标记。未做正式签署。语义核查只覆盖已配置的表述。反例测试与交付件分离。\n"
+        report += f"\n## {label} · {result['batch']}\n\n全套核对 {sum(r['fields'] for r in result['documents'].values())} 处绑定，{semantic_note}。各册人工交接表按合并关系、文字格式、公式和实际图片内容比对。详细位置见证据目录 batch.json。\n\nSTR 两个零实例组保留待核标记。未做正式签署。语义核查范围以对应记录为准。反例测试与交付件分离。\n"
         (package / "核查报告.md").write_text(report, encoding="utf8")
         dump(
             package / "证据/演练.json",
@@ -309,7 +355,7 @@ def verify(work, client, n, dest):
 
 if __name__ == "__main__":
     root, c, version, out = sys.argv[1:]
-    require(c in PROFILES and version in {"2", "3"}, "演练参数无效")
+    require(c in PROFILES and version in {"2", "3", "4", "5"}, "演练参数无效")
     base = Path(root).resolve() / c / version
     fixture(base, c, int(version))
     verify(base, c, int(version), Path(out).resolve())

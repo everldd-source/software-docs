@@ -234,6 +234,11 @@ def batch(manifest_path, pack=PACK):
     prose = {}
     policies = ledger.get("semantics", [])
     objects = ledger.get("objects", {})
+    native = ledger.get("unmarked", {})
+    if native:
+        require(
+            set(native) == set(wanted) and all(native.values()), "无标记对象清单缺失"
+        )
     if objects:
         require(set(objects) == set(wanted), "人工对象预期文种缺失")
     issues = []
@@ -264,6 +269,11 @@ def batch(manifest_path, pack=PACK):
             scope = "/".join((manifest["project"], manifest["client"], code))
             if observed(Document(docx), scope) != objects[code]:
                 errors.append("人工对象或媒体与已确认稿不一致")
+        if native:
+            from unmarked import snapshot
+
+            if snapshot(Document(docx)) != native[code]:
+                errors.append("无标记对象与批准稿不符")
         if ref["layout"] == "native":
             errors.extend(native_layout(docx, pdf, order))
         elif ref["layout"] == "customer":

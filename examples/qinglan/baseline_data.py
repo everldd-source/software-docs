@@ -333,6 +333,7 @@ def stage(
     objects=None,
     semantics=None,
     template=None,
+    unmarked=None,
 ):
     for d in ["运行", "验证", "Word", DIR, "证据/PDF"]:
         (root / d).mkdir(parents=True)
@@ -351,10 +352,13 @@ def stage(
     log = load_log(root / "证据/run.json")
     ledger, model, evidence = records(log)
     if template:
-        require(objects and semantics, "模板演练缺少核查依据")
+        require(unmarked or (objects and semantics), "模板演练缺少核查依据")
         shutil.copyfile(template, root / "证据/template.docx")
         pin("template", "证据/template.docx")
-        ledger.update(objects=objects, semantics=semantics)
+        if unmarked:
+            ledger.update(unmarked=unmarked)
+        else:
+            ledger.update(objects=objects, semantics=semantics)
     for key, data in zip(
         ("ledger", "model", "log"), (ledger, model, evidence), strict=True
     ):
