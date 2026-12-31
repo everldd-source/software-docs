@@ -288,6 +288,7 @@ def main():
         "merge": "old human fresh out",
         "recover": "md original edited out",
         "objects": "old human fresh scope out",
+        "unmarked": "old human fresh out",
         "styles": "source out",
         "word": "md meta out",
         "audit": "code plan source",
@@ -343,6 +344,10 @@ def main():
             "conflicts": conflicts,
             "status": "待核实" if conflicts else "已合并候选稿",
         }
+    if cmd == "unmarked":
+        from unmarked import reconcile
+
+        return reconcile(a.old, a.human, a.fresh, a.out)
     if cmd == "objects":
         from objects import transfer
 

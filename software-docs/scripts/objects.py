@@ -105,7 +105,11 @@ def images(doc, node):
 
 
 def signature(doc, sdt):
-    node = deepcopy(query(sdt, "./w:sdtContent")[0])
+    return fingerprint(doc, query(sdt, "./w:sdtContent")[0])
+
+
+def fingerprint(doc, content):
+    node = deepcopy(content)
     for item, data in images(doc, node):
         item.set(qn("r:embed"), sha256(data).hexdigest())
     for elem in node.iter():
@@ -151,21 +155,23 @@ def observed(doc, scope):
     result = {}
     for key, sdt in regions(doc, scope).items():
         node = query(sdt, "./w:sdtContent")[0]
-        result[key] = {
-            "paragraphs": [
-                "".join(query(p, ".//w:t/text()")) for p in query(node, ".//w:p")
-            ],
-            "math": [
-                "".join(query(m, ".//m:t/text()")) for m in query(node, ".//m:oMath")
-            ],
-            "spans": query(node, ".//w:gridSpan/@w:val"),
-            "vertical": [
-                v.get(qn("w:val"), "continue") for v in query(node, ".//w:vMerge")
-            ],
-            "formatting": formatting(node),
-            "media": [sha256(data).hexdigest() for _, data in images(doc, node)],
-        }
+        result[key] = describe(doc, node)
     return result
+
+
+def describe(doc, node):
+    return {
+        "paragraphs": [
+            "".join(query(p, ".//w:t/text()")) for p in query(node, ".//w:p")
+        ],
+        "math": ["".join(query(m, ".//m:t/text()")) for m in query(node, ".//m:oMath")],
+        "spans": query(node, ".//w:gridSpan/@w:val"),
+        "vertical": [
+            v.get(qn("w:val"), "continue") for v in query(node, ".//w:vMerge")
+        ],
+        "formatting": formatting(node),
+        "media": [sha256(data).hexdigest() for _, data in images(doc, node)],
+    }
 
 
 def styles(doc, node):
@@ -206,6 +212,34 @@ def checked(path):
     return Document(path)
 
 
+def transplant(source, target, content):
+    node = deepcopy(content)
+    for item, data in images(source, node):
+        rel, _ = target.part.get_or_add_image(BytesIO(data))
+        item.set(qn("r:embed"), rel)
+    last = max([0] + [int(v) for v in target._element.xpath(".//wp:docPr/@id")])
+    for prop in query(node, ".//wp:docPr"):
+        last += 1
+        prop.set("id", str(last))
+    return node
+
+
+def roundtrip(c):
+    # Remove unreferenced candidate media only. Shared images remain referenced.
+    ids = {
+        v
+        for elem in c._element.iter()
+        for k, v in elem.attrib.items()
+        if k.startswith(REL)
+    }
+    for rid, rel in list(c.part.rels.items()):
+        if rel.reltype == RT.IMAGE and rid not in ids:
+            c.part.drop_rel(rid)
+    buffer = BytesIO()
+    c.save(buffer)
+    return Document(buffer)
+
+
 def transfer(old, human, fresh, scope, out):
     """Only transfer marked objects. No output on conflicts or unsafe dependencies."""
     require(not Path(out).exists(), "目标存在")
@@ -238,32 +272,13 @@ def transfer(old, human, fresh, scope, out):
         take.append(key)
         wanted[key] = manual[key]
     require(not conflicts, "对象冲突，保留原稿 " + str(conflicts))
-    last = max([0] + [int(v) for v in c._element.xpath(".//wp:docPr/@id")])
     for key in take:
-        node = deepcopy(query(y[key], "./w:sdtContent")[0])
-        for item, data in images(b, node):
-            rel, _ = c.part.get_or_add_image(BytesIO(data))
-            item.set(qn("r:embed"), rel)
-        for prop in query(node, ".//wp:docPr"):
-            last += 1
-            prop.set("id", str(last))
+        node = transplant(b, c, query(y[key], "./w:sdtContent")[0])
         z[key].replace(query(z[key], "./w:sdtContent")[0], node)
         require(
             signature(c, z[key]) == signature(b, y[key]), "对象依赖迁移不完整 " + key
         )
-    # Remove unreferenced candidate media only. Shared images remain referenced.
-    ids = {
-        v
-        for elem in c._element.iter()
-        for k, v in elem.attrib.items()
-        if k.startswith(REL)
-    }
-    for rid, rel in list(c.part.rels.items()):
-        if rel.reltype == RT.IMAGE and rid not in ids:
-            c.part.drop_rel(rid)
-    buffer = BytesIO()
-    c.save(buffer)
-    copy = Document(buffer)
+    copy = roundtrip(c)
     require(observed(copy, scope) == wanted, "回读对象不一致")
     save(copy, out)
     return {"transferred": take, "objects": wanted, "digest": digest(wanted)}
