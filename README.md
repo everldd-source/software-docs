@@ -1,5 +1,7 @@
 # software-docs
 
+从新项目开始请读[取证、模板和交付手册](software-docs/references/delivery.md)。[三项目演练](examples/transfer/README.md)覆盖不同接口、三套模拟客户模板及三次上游换版。
+
 面向 Codex 的中文软件文档 Skill。从已有源码或任务书、技术协议等资料出发，按客户维护事实和人工稿，生成可编辑的 Word 及 PDF，支持基于 GJB 438C—2021 的章节规划与独立审查。
 
 ## 安装与使用
