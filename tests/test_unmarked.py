@@ -48,6 +48,36 @@ class Unmarked(unittest.TestCase):
         reconcile(self.c, self.out, self.c, again)
         self.assertEqual(snapshot(Document(again)), r["objects"])
 
+    def test_word_rewrites_parent_but_not_formatting(self):
+        from docx.oxml.ns import qn
+        from docx.shared import Pt
+        from objects import styles
+
+        doc = Document(self.a)
+        child = doc.styles.add_style("现场说明", 1)
+        child.base_style = doc.styles["Normal"]
+        p = doc.tables[0].cell(0, 0).paragraphs[0]
+        p.style = child
+        parent = child.base_style
+        parent.font.size = child.font.size = Pt(12)
+        before = styles(doc, doc.tables[0]._tbl)
+        parent.element.set(qn("w:styleId"), "renamed")
+        child.base_style = parent
+        child.font.size = None
+        child.font.bold = False
+        self.assertEqual(before, styles(doc, doc.tables[0]._tbl))
+        parent.font.size = Pt(13)
+        self.assertNotEqual(before, styles(doc, doc.tables[0]._tbl))
+        parent.font.size = Pt(12)
+        parent.font.bold = True
+        self.assertNotEqual(before, styles(doc, doc.tables[0]._tbl))
+        parent.font.bold = None
+        parent.paragraph_format.widow_control = False
+        self.assertNotEqual(before, styles(doc, doc.tables[0]._tbl))
+        parent.base_style = child
+        with self.assertRaisesRegex(ValueError, "循环"):
+            styles(doc, doc.tables[0]._tbl)
+
     def test_new_picture_without_markers(self):
         for path in self.args[:3]:
             d = Document(path)

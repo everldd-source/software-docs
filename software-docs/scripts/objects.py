@@ -1,6 +1,7 @@
 """Three-way transfer of tagged native Word regions. Originals remain immutable."""
 
 import re
+from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
@@ -178,19 +179,61 @@ def styles(doc, node):
     used = set(
         query(node, ".//w:pStyle/@w:val|.//w:rStyle/@w:val|.//w:tblStyle/@w:val")
     )
-    index = {s.style_id: s.element for s in doc.styles}
-    hashes = {}
-    while used:
-        key = used.pop()
-        if key in hashes:
-            continue
-        require(key in index, "对象样式缺失 " + key)
-        style = index[key]
-        hashes[key] = sha256(
-            etree.tostring(style, method="c14n", exclusive=True)
-        ).hexdigest()
-        used.update(query(style, "./w:basedOn/@w:val"))
-    return hashes
+    if not used:
+        return {}
+    index = {s.style_id: s for s in doc.styles}
+    require(len(index) == len(doc.styles), "重复样式 ID")
+    names = Counter((s.type, s.name) for s in index.values())
+    defaults = query(doc.styles.element, "./w:docDefaults")
+
+    def canonical(node):
+        return etree.tostring(node, method="c14n", exclusive=True)
+
+    def lineage(key):
+        chain = []
+        seen = set()
+        while key:
+            require(key in index and key not in seen, "样式继承缺失或循环 " + key)
+            seen.add(key)
+            style = index[key]
+            require(
+                style.name and names[style.type, style.name] == 1,
+                "样式名称不唯一 " + key,
+            )
+            node = deepcopy(style.element)
+            chain.append(node)
+            parent = query(node, "./w:basedOn/@w:val")
+            key = parent[0] if parent else None
+        # Word may rename ancestor IDs and fold identical inherited properties.
+        inherited = {}
+        result = []
+        for node in reversed(chain):
+            node.attrib.pop(qn("w:styleId"), None)
+            for child in query(node, "./w:basedOn|./w:rsid"):
+                node.remove(child)
+            for rpr in query(node, "./w:rPr"):
+                for prop in list(rpr):
+                    if prop.tag in (qn("w:b"), qn("w:i")):
+                        # A false style toggle leaves inherited emphasis unchanged.
+                        if prop.get(qn("w:val")) in ("0", "false", "off"):
+                            rpr.remove(prop)
+                    elif prop.tag in (qn("w:rFonts"), qn("w:sz")):
+                        value = canonical(prop)
+                        if inherited.get(prop.tag) == value:
+                            rpr.remove(prop)
+                        inherited[prop.tag] = value
+                if not len(rpr) and not rpr.attrib:
+                    node.remove(rpr)
+            if not result and not query(
+                doc.styles.element, "./w:docDefaults//w:widowControl"
+            ):
+                for widow in query(node, "./w:pPr/w:widowControl"):
+                    if widow.get(qn("w:val"), "1") in ("1", "true", "on"):
+                        widow.getparent().remove(widow)
+            result.append(canonical(node))
+        return result
+
+    return {key: ([canonical(v) for v in defaults], lineage(key)) for key in used}
 
 
 def checked(path):
