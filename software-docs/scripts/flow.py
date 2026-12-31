@@ -288,6 +288,7 @@ def main():
         "merge": "old human fresh out",
         "recover": "md original edited out",
         "objects": "old human fresh scope out",
+        "object-list": "source",
         "positions": "old human fresh",
         "unmarked": "old human fresh out",
         "styles": "source out",
@@ -347,6 +348,10 @@ def main():
             "conflicts": conflicts,
             "status": "待核实" if conflicts else "已合并候选稿",
         }
+    if cmd == "object-list":
+        from attachments import inventory as object_list
+
+        return object_list(Path(a.source))
     if cmd == "positions":
         from unmarked import proposal
 

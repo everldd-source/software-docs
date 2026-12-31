@@ -147,6 +147,35 @@ class Recovery(unittest.TestCase):
             [p.text for p in Document(self.out).paragraphs].count("图例"), 2
         )
 
+    def test_opaque_object_inventory_does_not_activate_or_approve(self):
+        from hashlib import sha256
+
+        from attachments import inventory
+        from docx.oxml import OxmlElement
+
+        self.sample()
+        path = self.inputs[1]
+        doc = Document(path)
+        obj = query(doc._element, ".//w:object")[0][-1]
+        obj.set("ProgID", "Package")
+        data = b"opaque test data"
+        doc.part.rels[obj.get(qn("r:id"))].target_part._blob = data
+        pict = OxmlElement("w:pict")
+        pict.append(OxmlElement("w:txbxContent"))
+        doc.sections[0].header.paragraphs[0].add_run()._r.append(pict)
+        doc.save(path)
+        before = path.read_bytes()
+        result = inventory(path)
+        self.assertEqual(before, path.read_bytes())
+        self.assertTrue(
+            any(
+                row["textbox"] and "header" in row["story"] for row in result["objects"]
+            )
+        )
+        self.assertIn(sha256(data).hexdigest(), result["parts"].values())
+        with self.assertRaises(ValueError):
+            self.decision()
+
     def test_styled_workbook(self):
         from importlib.util import find_spec
 

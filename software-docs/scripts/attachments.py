@@ -469,6 +469,78 @@ def position(anchor):
     return result
 
 
+def inventory(path):
+    """Read opaque object evidence without opening attachments or following links."""
+    import posixpath
+
+    from baseline import sha
+
+    before = sha(path)
+    records = []
+    with ZipFile(path) as z:
+        bounds(z, 2048, 128 * 1024 * 1024)
+        names = set(z.namelist())
+        payloads = {
+            n: sha256(z.read(n)).hexdigest()
+            for n in sorted(names)
+            if n.startswith(("word/embeddings/", "word/media/"))
+        }
+        require("word/document.xml" in names, "未找到正文")
+        for story in sorted(names):
+            if not re.fullmatch(
+                r"word/(document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml",
+                story,
+            ):
+                continue
+            relname = "word/_rels/" + PurePosixPath(story).name + ".rels"
+            links = {}
+            if relname in names:
+                for r in xml(z.read(relname)):
+                    rid = r.get("Id")
+                    require(rid and rid not in links, "重复或空关系")
+                    if r.get("TargetMode", "Internal") != "Internal":
+                        links[rid] = {"external": True}
+                    else:
+                        target = posixpath.normpath(
+                            posixpath.join("word", r.get("Target", ""))
+                        ).lstrip("/")
+                        links[rid] = {"part": target, "sha256": payloads.get(target)}
+            root = xml(z.read(story))
+            if story == "word/document.xml":
+                root = root.find(qn("w:body"))
+                require(root is not None, "正文结构无效")
+            for i, block in enumerate(root, 1):
+                for obj in block.iter(qn("wp:anchor"), qn("w:object"), qn("w:pict")):
+                    refs = {
+                        v: links.get(v, {"missing": True})
+                        for e in obj.iter()
+                        for k, v in e.attrib.items()
+                        if k.startswith("{" + REL[:-1] + "}")
+                    }
+                    records.append(
+                        {
+                            "story": story,
+                            "block": i,
+                            "type": ET.QName(obj).localname,
+                            "textbox": any(True for _ in obj.iter(qn("w:txbxContent"))),
+                            "programs": [
+                                o.get("ProgID") for o in obj.iter(O + "OLEObject")
+                            ],
+                            "xml": sha256(
+                                ET.tostring(obj, method="c14n", exclusive=True)
+                            ).hexdigest(),
+                            "references": refs,
+                        }
+                    )
+    require(sha(path) == before, "取证期间文件变化")
+    return {
+        "source": before,
+        "objects": records,
+        "parts": payloads,
+        "status": "只读清单，未授权迁移",
+    }
+
+
 def confirm(path, doc, approved, issues):
     """Clear only exact native attachment findings after matching the approved draft."""
     from unmarked import snapshot
