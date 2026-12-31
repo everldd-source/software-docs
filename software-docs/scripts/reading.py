@@ -17,6 +17,9 @@ from objects import query
 
 def passages(stream):
     doc = Document(stream)
+    from drawings import primary
+
+    primary(doc._element.body)
     section = "前置页"
     styles = {s.style_id: s.name.lower() for s in doc.styles if s.name}
     for i, node in enumerate(doc._element.body, 1):
@@ -36,7 +39,11 @@ def passages(stream):
             cells = query(row, "./w:tc") or [row]
             text = " | ".join(
                 " / ".join(
-                    "".join(query(p, ".//w:t/text()|.//m:t/text()"))
+                    "".join(
+                        t.text or ""
+                        for t in query(p, ".//w:t|.//m:t")
+                        if next(t.iterancestors(qn("w:p")), None) is p
+                    )
                     for p in cell.iter(qn("w:p"))
                 )
                 for cell in cells

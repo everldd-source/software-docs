@@ -44,7 +44,7 @@ def fixture(path, client, n):
     qualify.CLIENT = client
 
 
-def prepare(root, client, n, *, plain=False, extended=False):
+def prepare(root, client, n, *, plain=False, extended=False, native=False):
     first = 3 if plain else 1
     require(n in range(first, first + (4 if extended else 3)), "轮次不符")
     work = root / client / str(n)
@@ -129,10 +129,21 @@ def prepare(root, client, n, *, plain=False, extended=False):
                 from unmarked import proposal
 
                 payload = annotate(d, client, code, n)
+                if native:
+                    from drawing_trial import revise_native
+
+                    binary = revise_native(d, client, code, n)
             save(d, human)
             if extended:
                 decision = proposal(original, human, new)
-                record = decision["candidates"][1]["rows"][-1]["content"]["attachments"]
+                rows = decision["candidates"][1]["rows"]
+                if native:
+                    require(
+                        rows[-1]["content"]["attachments"][0]["xls"]
+                        == sha256(binary).hexdigest(),
+                        "二进制附件数据变化",
+                    )
+                record = rows[-2 if native else -1]["content"]["attachments"]
                 require(
                     len(record) == 1
                     and record[0]["xlsx"] == sha256(payload).hexdigest(),
@@ -162,7 +173,14 @@ if __name__ == "__main__":
     task, folder, client, edition = sys.argv[1:]
     root = Path(folder).resolve()
     n = int(edition)
-    if task in ("prepare", "unmarked", "extended"):
-        prepare(root, client, n, plain=task != "prepare", extended=task == "extended")
+    if task in ("prepare", "unmarked", "extended", "native"):
+        prepare(
+            root,
+            client,
+            n,
+            plain=task != "prepare",
+            extended=task in ("extended", "native"),
+            native=task == "native",
+        )
     else:
         raise ValueError(task)

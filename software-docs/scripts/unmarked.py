@@ -38,7 +38,13 @@ def wrapper(nodes):
 
 def snapshot(doc):
     """Post-Word comparison independent of volatile relationship and run IDs."""
-    return [describe(doc, wrapper([node])) for node in doc._element.body if rich(node)]
+    from drawings import primary
+
+    return [
+        describe(doc, primary(wrapper([node])))
+        for node in doc._element.body
+        if rich(node)
+    ]
 
 
 def anchors(body):
@@ -82,6 +88,7 @@ def shape(node):
         "paragraph",
         bool(query(node, ".//w:drawing")),
         bool(query(node, ".//m:oMath")),
+        bool(query(node, ".//w:txbxContent")),
     )
 
 
@@ -92,6 +99,9 @@ def proposal(old, human, fresh):
     candidates = []
     for path in paths:
         doc = checked(path, reviewed=True)
+        from drawings import primary
+
+        primary(doc._element.body)
         body = list(doc._element.body)
         labels = anchors(body)
         rows = []
@@ -222,6 +232,10 @@ def reconcile(old, human, fresh, out, *, decision=None):
             decision == dict(expected, approved=True, pairs=pairs), "原稿或核对证据变化"
         )
     docs = [checked(p, reviewed=decision is not None) for p in (old, human, fresh)]
+    from drawings import primary
+
+    for doc in docs:
+        primary(doc._element.body)
     a, b, c = docs
     require(
         len({(d.core_properties.subject, d.core_properties.title) for d in docs}) == 1,

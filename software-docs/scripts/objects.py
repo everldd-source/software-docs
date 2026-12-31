@@ -37,7 +37,6 @@ UNSUPPORTED = {
     "pict",
     "subDoc",
     "sectPr",
-    "txbxContent",
     "AlternateContent",
     "customXml",
     "vanish",
@@ -81,6 +80,11 @@ def regions(doc, scope):
 
 
 def dependencies(doc, node):
+    for text in query(node, ".//w:txbxContent"):
+        require(
+            any(p.tag == qn("wp:anchor") for p in text.iterancestors()),
+            "文本框位置待核",
+        )
     for anchor in query(node, ".//wp:anchor"):
         position(anchor)
     for obj in query(node, ".//w:object"):
@@ -126,6 +130,10 @@ def signature(doc, sdt):
 def fingerprint(doc, content):
     node = deepcopy(content)
     for item, attr, data in dependencies(doc, node):
+        if item.tag == O + "OLEObject" and item.get("ProgID") == "Excel.Sheet.8":
+            from binary_sheet import reconstruct
+
+            data, _ = reconstruct(data)
         item.set(attr, sha256(data).hexdigest())
     for elem in node.iter():
         for k in list(elem.attrib):
@@ -291,16 +299,37 @@ def transplant(source, target, content):
     for item, attr, data in dependencies(source, node):
         if item.tag == O + "OLEObject":
             pkg = target.part.package
-            book = Part(
-                pkg.next_partname("/word/embeddings/Sheet%d.xlsx"), XLSX, data, pkg
-            )
-            rel = target.part.relate_to(book, RT.PACKAGE)
+            if item.get("ProgID") == "Excel.Sheet.8":
+                from binary_sheet import OLE_TYPE, reconstruct
+
+                clean, _ = reconstruct(data)
+                book = Part(
+                    pkg.next_partname("/word/embeddings/oleObject%d.bin"),
+                    OLE_TYPE,
+                    clean,
+                    pkg,
+                )
+                kind = RT.OLE_OBJECT
+            else:
+                book = Part(
+                    pkg.next_partname("/word/embeddings/Sheet%d.xlsx"), XLSX, data, pkg
+                )
+                kind = RT.PACKAGE
+            rel = target.part.relate_to(book, kind)
         else:
             rel, _ = target.part.get_or_add_image(BytesIO(data))
         item.set(attr, rel)
 
     last = max([0] + [int(v) for v in target._element.xpath(".//wp:docPr/@id")])
-    for prop in query(node, ".//wp:docPr"):
+    for prop in query(node, ".//wp:docPr") + [
+        v
+        for v in node.iter()
+        if v.tag
+        in (
+            "{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}cNvPr",
+            "{http://schemas.microsoft.com/office/word/2010/wordprocessingGroup}cNvPr",
+        )
+    ]:
         last += 1
         prop.set("id", str(last))
     return node
@@ -315,7 +344,7 @@ def roundtrip(c):
         if k.startswith(REL)
     }
     for rid, rel in list(c.part.rels.items()):
-        if rel.reltype in (RT.IMAGE, RT.PACKAGE) and rid not in ids:
+        if rel.reltype in (RT.IMAGE, RT.PACKAGE, RT.OLE_OBJECT) and rid not in ids:
             c.part.drop_rel(rid)
     for name in ("id", "ObjectID"):
         values = [

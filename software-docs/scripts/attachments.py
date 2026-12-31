@@ -345,12 +345,28 @@ def embedded(doc, node):
         obj.tag == O + "OLEObject"
         and not len(obj)
         and obj.get("Type") == "Embed"
-        and obj.get("ProgID") == "Excel.Sheet.12"
+        and obj.get("ProgID") in ("Excel.Sheet.12", "Excel.Sheet.8")
         and obj.get("DrawAspect") == "Content"
         and obj.get("ShapeID")
         and obj.get("ShapeID") == shape.get("id"),
-        "仅支持带预览的内嵌 xlsx",
+        "只允许受支持的带预览内嵌数据表",
     )
+    if obj.get("ProgID") == "Excel.Sheet.8":
+        from binary_sheet import OLE_TYPE, reconstruct
+
+        book = part(doc, obj, RID, RT.OLE_OBJECT)
+        require(
+            book.content_type == OLE_TYPE
+            and re.fullmatch(r"/word/embeddings/[^/]+\.bin", str(book.partname)),
+            "二进制附件类型或路径错误",
+        )
+        clean, rows = reconstruct(book.blob)
+        return {
+            "xls": sha256(clean).hexdigest(),
+            "rows": rows,
+            "preview": sha256(preview(doc, shape).blob).hexdigest(),
+            "size": shape.get("style"),
+        }
     book = part(doc, obj, RID, RT.PACKAGE)
     require(
         book.content_type == XLSX
@@ -374,7 +390,10 @@ def approved_issues(path, doc):
     names = set()
     for node in nodes:
         embedded(doc, node)
-        names.add(str(part(doc, node[-1], RID, RT.PACKAGE).partname).lstrip("/"))
+        kind = (
+            RT.OLE_OBJECT if node[-1].get("ProgID") == "Excel.Sheet.8" else RT.PACKAGE
+        )
+        names.add(str(part(doc, node[-1], RID, kind).partname).lstrip("/"))
     with ZipFile(path) as z:
         bounds(z, 2048, 128 * 1024 * 1024)
         require(
@@ -387,7 +406,7 @@ def approved_issues(path, doc):
                     require(
                         r.get("TargetMode", "Internal") == "Internal", "外部引用待核"
                     )
-                    if r.get("Type") == RT.PACKAGE:
+                    if r.get("Type") in (RT.PACKAGE, RT.OLE_OBJECT):
                         require(
                             n == "word/_rels/document.xml.rels"
                             and str(PurePosixPath("word") / r.get("Target", "")).lstrip(
@@ -400,7 +419,7 @@ def approved_issues(path, doc):
                     require(
                         r.get("Type", "").split("/")[-1]
                         not in (
-                            "oleObject",
+                            "activeXControl",
                             "control",
                             "vbaProject",
                             "attachedTemplate",
@@ -411,10 +430,13 @@ def approved_issues(path, doc):
 
 
 def position(anchor):
+    from drawings import geometry
     from objects import query
 
+    shape = geometry(anchor)
     require(
-        len(query(anchor, "./a:graphic/a:graphicData/pic:pic")) == 1
+        shape
+        or len(query(anchor, "./a:graphic/a:graphicData/pic:pic")) == 1
         and len(query(anchor, ".//a:blip[@r:embed]")) == 1,
         "仅支持浮动本地图片",
     )
@@ -466,6 +488,8 @@ def position(anchor):
             if key != "effect" or any(v != "0" for v in e.attrib.values())
         ]
     require(len(result["extent"]) == 1, "浮图尺寸待核")
+    if shape:
+        result["drawing"] = shape
     return result
 
 
