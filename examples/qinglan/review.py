@@ -12,9 +12,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pymupdf
 from baseline_data import stage
 from books import (
+    BASE,
     PACKET,
     PROJECT,
+    RELEASE,
     ROOT,
+    VERSION,
     allocation,
     draft,
     library_data,
@@ -43,7 +46,7 @@ FOCUS = [
     "五例输入、逐步预期、完整记录集和判据",
     "原始时间、输出、退出码、对照镜像及无偏差说明",
     "解释运行件、重建规程、源文件与资源分配",
-    "首版标识、文件摘要、环境和限制",
+    "发布标识、文件摘要、环境和限制",
     "三条命令、首录与重复、异常处置",
     "Q8 偏移、上限编码和诊断流",
     "虚拟装载、替代文件、校验与恢复",
@@ -105,8 +108,8 @@ def layout(doc, pdf, code, sections, paragraphs, tables, issues):
             PROJECT,
             PACKET[code]["ref"][3],
             "QL-" + code,
-            "V1.0",
-            "BL01",
+            VERSION,
+            BASE,
             "模拟演练",
             "批准未签署",
         ):
@@ -243,14 +246,14 @@ def dump(data):
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-def check_set(work, folder, log):
+def check_set(work, folder, log, plans=None):
     db = work / "facts.json"
     db.write_text(dump(library_data(log)), encoding="utf8")
     reports = {}
     for code, spec in PACKET.items():
         letter = spec["ref"][0]
         name = f"{letter}-{code}"
-        plan = plan_for(code, log)
+        plan = plans[code] if plans is not None else plan_for(code, log)
         planpath = work / (name + ".json")
         planpath.write_text(dump(plan), encoding="utf8")
         md = draft(code, plan)
@@ -261,6 +264,12 @@ def check_set(work, folder, log):
         report = verify(code, db, planpath, docx, pdf)
         issues = report["issues"]
         doc = Document(docx)
+        if VERSION == "V1.1" and any(
+            stale in p.text
+            for p in doc.paragraphs
+            for stale in ("首版", "首个演练版本", "BL01", "R01", "MISS")
+        ):
+            issues.append("发布说明或正文仍有旧版标记")
         tables, paras = content_checks(doc, code, md, issues)
         trace(code, tables, log, issues)
         result_blocks = {"N": ("4.t.1", "5"), "T": ("11",)}
@@ -293,7 +302,7 @@ def summary(reports, log):
     lines = [
         "# 青岚档案盒称重登记系统 · 模拟交付核查",
         "",
-        f"QL01　V1.0　R01　BL01　｜　{len(reports)} 份 Word　｜　{pages} 页　｜　{sections} 个标题节点",
+        f"QL01　{VERSION}　{RELEASE}　{BASE}　｜　{len(reports)} 份 Word　｜　{pages} 页　｜　{sections} 个标题节点",
         "",
         "采用 GJB 438C—2021 附录 A 至 T 的项目规则包。计数含前置页、父级标题、动态实例和保留编号的剪裁项。模拟任务使用虚构数据，仅支持单机顺序操作，不涉及物理计量、真实设备鉴定或签批。",
         "",
@@ -359,11 +368,11 @@ def summary(reports, log):
     return "\n".join(lines) + "\n"
 
 
-def deliver(logfile, folder, out):
+def deliver(logfile, folder, out, plans=None):
     log = load_log(logfile)
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp)
-        reports = check_set(work, folder, log)
+        reports = check_set(work, folder, log, plans)
         if any(r["issues"] for r in reports.values()):
             raise ValueError("核查未通过，未交付")
         package = work / "package"

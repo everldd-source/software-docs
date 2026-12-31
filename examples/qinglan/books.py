@@ -9,7 +9,7 @@ from pathlib import Path
 from content import TEXT
 from qualify import CASES, ROOT, VARIANTS, sha
 
-sys.path.insert(0, str(ROOT.parents[1] / "software-docs/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "software-docs/scripts"))
 from clauses import STAMP
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -21,7 +21,12 @@ from word import add_body, blank, font, front, save
 
 PACKET = read(PACK)["documents"]
 PROJECT = "青岚档案盒称重登记系统"
-SCOPE = {"project": "QL", "client": "demo", "version": "V1.0"}
+MISSING = CASES[-1][-1][1]
+if MISSING not in {"MISS", "NONE"}:
+    raise ValueError("未知的青岚模拟场景")
+UPDATED = MISSING == "NONE"
+VERSION, RELEASE, BASE = ("V1.1", "R02", "BL02") if UPDATED else ("V1.0", "R01", "BL01")
+SCOPE = {"project": "QL", "client": "demo", "version": VERSION}
 INTERFACES = {"frame": "IF01 称重帧", "user": "IF02 登记终端"}
 FUNCTIONS = [
     (
@@ -61,7 +66,7 @@ FUNCTIONS = [
         "U03",
         "IF02",
         "精确给出已登记或尚未登记的合法盒号",
-        "命中输出盒号、一个空格和十进制克数，未命中报 MISS，记录集不变",
+        f"命中输出盒号、一个空格和十进制克数，未命中报 {MISSING}，记录集不变",
         "核命中值及未命中码",
     ),
 ]
@@ -81,7 +86,9 @@ AIMS = [
     "供验证员重放固定测试并独立判读，以下预期不代表测试结论。",
     "按实测证据报告完成情况、偏差及适用范围，不给出真实设备验收结论。",
     "确定解释运行产品的有效拷贝及维护重建方法。",
-    "说明首版交付边界、安装前提和已知限制，供接收人清点。",
+    "说明修订版交付边界、安装前提和已知限制，供接收人清点。"
+    if UPDATED
+    else "说明首版交付边界、安装前提和已知限制，供接收人清点。",
     "指导值班员生成称重帧、登记、复查和处置异常。",
     "供开发人员理解 Q8 虚拟指令、编程环境和调试轨迹。",
     "指导保障员在虚拟设备中验证、替换与恢复镜像。",
@@ -175,7 +182,7 @@ def load_log(path):
     ):
         raise ValueError("日志未达到模拟交付条件")
     if (
-        log["version"] != "V1.0"
+        log["version"] != VERSION
         or log["variants"] != VARIANTS
         or log["db_bytes"] > 1048576
         or log["rom"] != (ROOT / "scale.hex").read_text().strip()
@@ -187,7 +194,7 @@ def load_log(path):
         raise ValueError("镜像或版本不符，或单行库超出预算")
     rows = []
     for step, (_, _, cmd, out) in zip(log["steps"], expected):
-        rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", "MISS"})
+        rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", MISSING})
         new_rows = [["B0007", 1250]] if out == "OK" else rows
         trace = ""
         if cmd.startswith("sample") and out != "ROM":
@@ -394,7 +401,7 @@ def library_data(log):
             **extra,
         )
 
-    fact("TASK", "任务书", PROJECT + " QL01 V1.0 BL01", "contract.md")
+    fact("TASK", "任务书", PROJECT + f" QL01 {VERSION} {BASE}", "contract.md")
     fact("SOURCE", "实现", log["baseline"]["ql.py"], "ql.py / scale.hex")
     fact("TEST", "测试定义", log["baseline"]["qualify.py"], "qualify.py")
     fact(
@@ -442,7 +449,7 @@ def test_blocks(body, items):
         items["4.t"][key] = case + " " + name
         rows = []
         for j, (cmd, out) in enumerate(CASES[n - 1], 1):
-            rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", "MISS"})
+            rc = int(out in {"ROM", "RANGE", "FRAME", "BOX", "DUP", MISSING})
             rows.append(
                 [j, cmd, out, rc, "B0007 1250" if n > 3 or out == "OK" else "空"]
             )
@@ -543,6 +550,10 @@ def plan_for(code, log):
         test_blocks(body, items)
     elif a == "N":
         items.update({"4": {"t": "T01 登记流程"}, "4.t.2": {}, "4.t.3": {}})
+    elif a == "P" and UPDATED:
+        body["3.3"] = (
+            "与前版相比，SW05 查询未命中的返回码改为 NONE，退出码仍为 1。调用方须同步修改判断条件。库模式与镜像不变。已按 TC05 复测命中与未命中。"
+        )
     elif a == "P":
         cut["3.3"] = "本版为首版，没有上一版本可供比较。"
     elif a == "Q":
@@ -560,6 +571,24 @@ def plan_for(code, log):
             [["QL-" + k, PACKET[k]["ref"][3]] for k in refs if k not in (code, "TASK")],
         )
     )
+    if UPDATED:
+        # Migrate only controlled sample text, before the three-way merge.
+        replacements = {
+            "首版没有可比较的上一版。": "版本差异见 3.3。",
+            "这是首个演练版本": "这是第二个演练版本",
+            "本次为首版": "本次沿用原库模式",
+            "首版发布号": "发布号",
+            "首版": "修订版",
+            "V1.0": VERSION,
+            "BL01": BASE,
+            "R01": RELEASE,
+            "MISS": MISSING,
+            "无更新副作用": "未命中返回 NONE",
+        }
+        for key, value in body.items():
+            for old, new in replacements.items():
+                value = value.replace(old, new)
+            body[key] = value.replace("模式 V1.1", "模式 V1.0")
     links = {}
     for _, key, _, reason in outline(code, p):
         text = body.get(key, "")
@@ -597,11 +626,11 @@ def plan_for(code, log):
     return p
 
 
-def generate(folder, log):
+def generate(folder, log, plans=None):
     db = library_data(log)
     docs = {}
     for code in PACKET:
-        p = plan_for(code, log)
+        p = plans[code] if plans is not None else plan_for(code, log)
         md = draft(code, p)
         if validate_plan(p, db) or "【待" in md:
             raise ValueError(
@@ -614,13 +643,18 @@ def generate(folder, log):
         meta = {
             "name": PROJECT,
             "number": "QL-" + code,
-            "version": "V1.0    BL01    模拟演练",
+            "version": f"{VERSION}    {BASE}    模拟演练",
             "title": title,
             "date": "2026 年 12 月 31 日",
             "organization": "青岚软件组（模拟）",
             "history": [
                 ["V1.0", "2026-12-31", "全文", "首次编制，供离线演练", "软件组"]
-            ],
+            ]
+            + (
+                [["V1.1", "2026-12-31", "全文", "更新基线及查询返回码", "软件组"]]
+                if UPDATED
+                else []
+            ),
             "sign": {
                 "编写": "青岚软件组",
                 "审核": "未签署",

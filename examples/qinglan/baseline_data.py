@@ -6,7 +6,7 @@ from pathlib import Path
 
 from acceptance import batch
 from baseline import require
-from books import FUNCTIONS, PACKET, SCOPE, load_log
+from books import BASE, FUNCTIONS, MISSING, PACKET, RELEASE, SCOPE, load_log
 from expected_fields import expected_locations
 from qualify import CASES, ROOT, sha
 
@@ -38,7 +38,7 @@ def dump(path, obj):
 def records(log):
     identity = {
         **SCOPE,
-        "build": "BL01/R01",
+        "build": f"{BASE}/{RELEASE}",
         "suite": "T01/" + log["baseline"]["qualify.py"],
         "baseline": {
             ("运行/" if k in {"ql.py", "scale.hex"} else "验证/") + k: log["baseline"][
@@ -163,7 +163,7 @@ def records(log):
             )
         steps = []
         for j, (command, expected) in enumerate(CASES[i - 1], 1):
-            rc = int(expected in {"RANGE", "ROM", "FRAME", "BOX", "DUP", "MISS"})
+            rc = int(expected in {"RANGE", "ROM", "FRAME", "BOX", "DUP", MISSING})
             steps.append(
                 {
                     "step": j,
