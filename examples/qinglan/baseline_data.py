@@ -7,6 +7,7 @@ from pathlib import Path
 from acceptance import batch
 from baseline import require
 from books import FUNCTIONS, PACKET, SCOPE, load_log
+from expected_fields import expected_locations
 from qualify import CASES, ROOT, sha
 
 # Reviewed independently of the generated plans. A changed task needs a new allocation.
@@ -232,6 +233,93 @@ def records(log):
         model["interfaces"].append({"id": uid, "name": name})
         for code in ("IRS", "IDD"):
             bind(code, key, uid, "name", title=True, prefix=uid + " ")
+    ledger["required_locations"] = expected_locations()
+    units = {u["id"]: u for u in model["designs"]}
+    for uid, file in (("U01", "scale.hex"), ("U04", "ql.py")):
+        units[uid].update(
+            filename=file,
+            size=(ROOT / file).stat().st_size,
+            digest=log["baseline"][file][:16],
+        )
+        for doc, block in [("FSM", "3.dev.2"), ("SVD", "3.2")]:
+            for col, field in [("SHA-256 前16位", "digest"), ("字节数", "size")]:
+                bind(doc, block, uid, field, row={"文件": file}, column=col)
+    units["U01"]["rom"] = log["rom"]
+    for _, sw, _, _, case in ASSIGNMENTS[2:]:
+        bind("DBDD", "6", case, "id", row={"软件": sw}, column="证据")
+
+    # Check each embedded value in the context of the whole controlled sentence.
+    def sentence(doc, key, parts, *targets):
+        chunks = parts.split("{}")
+        require(len(chunks) == len(targets) + 1, "段落字段数量错误")
+        values = [str(value) for _, _, value in targets]
+        for i, (uid, field, _) in enumerate(targets):
+            prefix = "".join(chunks[j] + values[j] for j in range(i)) + chunks[i]
+            suffix = chunks[i + 1] + "".join(
+                values[j] + chunks[j + 1] for j in range(i + 1, len(targets))
+            )
+            bind(doc, key, uid, field, prefix=prefix, suffix=suffix)
+
+    def observed(case, step):
+        record = next(
+            s for s in evidence["steps"] if (s["case"], s["step"]) == (case, step)
+        )
+        return (case, f"{step}.actual", record["actual"])
+
+    names = [(uid, "filename", units[uid]["filename"]) for uid in ("U04", "U01")]
+    sentence(
+        "SDP",
+        "5.12",
+        "发布岗提供 {} 和 {}，随附 QL-SVD、QL-SUM。按 QL-SIP 从空目录验证样帧与查询。",
+        *names,
+    )
+    sentence(
+        "STrP",
+        "3.7",
+        "终端承载解释器，解释器加载 {}。采样分支还需 {}，查询分支依赖工作目录中的库。缺镜像不应妨碍已有记录查询。",
+        *names,
+    )
+    sentence(
+        "SDP",
+        "4.2.4",
+        "{} 和 {} 直接影响档案完整性。以单次事务、主键及跨进程复测保护首条记录。仅准虚构输入，若发现真实盒号信息立即停止演练并隔离工作目录。",
+        ("SW03", "id", "SW03"),
+        ("SW04", "id", "SW04"),
+    )
+    sequence = [observed("TC01", 5), observed("TC03", 2), observed("TC05", 1)]
+    for doc, key in [("SIP", "5.a.2"), ("SVD", "3.6")]:
+        sentence(
+            doc,
+            key,
+            "在可写空目录放置 ql.py 和 scale.hex。运行 python ql.py sample 1250，核对 {}。运行 python ql.py add B0007 5704E2，核对 {}，再用 python ql.py find B0007 核对 {}。",
+            *sequence,
+        )
+    for activity, (uid, field, _) in zip(
+        ["取帧", "录入", "查回"], sequence, strict=True
+    ):
+        bind("SUM", "5.8", uid, field, row={"任务": activity}, column="示例结果")
+    bind("SUM", "5.7", "TC05", "2.actual", row={"含义": "未查到"}, column="返回")
+    sentence(
+        "OCD",
+        "6",
+        "正常时输入 1250 得 5704E2，登记 B0007 返回 OK。重复提交得到 {}，转入复查，原值仍为 1250。输入不存在的 B0008 返回 {}。镜像损坏则停止采样，改由保障员恢复，已登记数据可继续查询。",
+        observed("TC04", 1),
+        observed("TC05", 2),
+    )
+    rom = ("U01", "rom", log["rom"])
+    sentence(
+        "CPM",
+        "4.5",
+        "输入 1250，默认字节为 {}。轨迹依次为 READ 取1250、LIMIT 与5000比较为1、EMIT 得{}。把13 88换为03 E8，LIMIT 与1000比较为0，执行结束。",
+        rom,
+        sequence[0],
+    )
+    sentence(
+        "FSM",
+        "3.dev.2",
+        "FW01 原始文本为 {}，解码后上限为5000 g。仅此镜像属于运行基线。",
+        rom,
+    )
     return ledger, model, evidence
 
 

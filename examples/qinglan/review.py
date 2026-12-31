@@ -371,12 +371,18 @@ def deliver(logfile, folder, out):
         report = summary(reports, log)
         count = sum(map(len, result["locations"].values()))
         report += (
-            "\n## 第二阶段独立核查\n\n"
+            "\n## 全套独立核查\n\n"
             f"批次 {result['batch']}。共复查 {count} 个字段位置，逐步复判 {len(result['results'])} 条实测。"
             "输入清单为 manifest.json，结构化结果见证据目录 batch.json。"
             "自动检查保留 STR 两个零实例组待核提示。已对照本批原始输入、输出及执行顺序，未发现需列明的非预期结果或规程偏差。"
             "此处只说明本次演练的处置依据，未作正式签批。\n"
         )
+        report += "\n|文种|核实字段位置|可反查的软件需求|\n|---|---:|---|\n"
+        for code, entry in result["documents"].items():
+            targets = sorted(
+                {rid for group in entry["trace"].values() for rid in group}
+            )
+            report += f"|{code}|{entry['fields']}|{'、'.join(targets)}|\n"
         (package / "核查报告.md").write_text(report, encoding="utf8")
         out.mkdir(parents=True)
         shutil.copytree(package / "Word", out / "Word")

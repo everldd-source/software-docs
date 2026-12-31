@@ -160,6 +160,50 @@ def native_layout(path, pdf, order):
     return errors
 
 
+def binding_key(rule):
+    return (
+        rule["document"],
+        rule["block"],
+        rule["object"],
+        rule["field"],
+        tuple(sorted((k, str(v)) for k, v in rule.get("row", {}).items())),
+        "@title" if rule.get("title") else rule.get("column", ""),
+    )
+
+
+def validate_locations(model, ledger):
+    """Check the allocation independently of the Word authoring plan."""
+    wanted = set(model["documents"])
+    actual = Counter(map(binding_key, model["bindings"]))
+    require(all(n == 1 for n in actual.values()), "字段位置重复")
+    required = ledger.get("required_locations")
+    if required is None:
+        require(len(wanted) < 20, "全套核查缺独立字段位置清单")
+        return
+    expected = Counter(
+        (
+            doc,
+            block,
+            uid,
+            field,
+            tuple(sorted((k, str(v)) for k, v in row.items())),
+            column,
+        )
+        for doc, block, uid, field, row, column in required
+    )
+    require(all(n == 1 for n in expected.values()), "预期位置重复")
+    if actual != expected:
+        raise ValueError(
+            f"字段位置与台账不符，缺少 {list(expected - actual)[:3]}，多出 {list(actual - expected)[:3]}"
+        )
+    shared = {}
+    for doc, _, uid, *_ in actual:
+        shared.setdefault(uid, set()).add(doc)
+    linked = {doc for docs in shared.values() if len(docs) > 1 for doc in docs}
+    if len(wanted) > 1:
+        require(linked == wanted, "缺跨册对象 " + str(sorted(wanted - linked)))
+
+
 def batch(manifest_path, pack=PACK):
     path = Path(manifest_path)
     root = path.resolve().parent
@@ -180,8 +224,11 @@ def batch(manifest_path, pack=PACK):
         "交付文种不完整或重复",
     )
     require(nonempty(manifest.get("batch")), "缺批次编号")
+    ledger = read(local(root, files["ledger"]["path"]))
+    validate_locations(model, ledger)
     values = document_values(model, results)
     bound = set()
+    verified = set()
     issues = []
     pending = []
     reports = {}
@@ -218,6 +265,7 @@ def batch(manifest_path, pack=PACK):
                     rule["block"] in active[code], rule["block"] + " 绑定被剪裁或无来源"
                 )
                 match_binding(sections, rule, values)
+                verified.add(binding_key(rule))
                 bound.add((code, rule["object"], rule["field"]))
                 locations.setdefault(rule["object"], []).append(
                     [code, rule["block"], rule["field"]]
@@ -253,6 +301,20 @@ def batch(manifest_path, pack=PACK):
                     for f in expanded:
                         if (code, uid, f) not in bound:
                             issues.append(f"{code} 缺有效绑定 {uid}.{f}")
+    if ledger.get("required_locations") is not None:
+        for code in wanted:
+            hits = [
+                r
+                for r in model["bindings"]
+                if r["document"] == code and binding_key(r) in verified
+            ]
+            reports[code]["fields"] = len(hits)
+            reports[code]["trace"] = {
+                uid: (
+                    [uid] if uid in relations["forward"] else relations["reverse"][uid]
+                )
+                for uid in sorted({r["object"] for r in hits})
+            }
     code_map = model.get("code", [])
     sources = inventory(root, sorted({row["file"] for row in code_map}))
     for item in code_map:
