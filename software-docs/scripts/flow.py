@@ -172,6 +172,21 @@ def recover(md, original, edited, out):
     )
     return {
         "review_original_objects": pending,
+        "managed_objects": sorted(
+            {
+                tag
+                for path in (original, edited)
+                for tag in Document(path)._element.xpath(
+                    ".//w:sdtPr/w:tag[starts-with(@w:val,'SDOBJ/')]/@w:val"
+                )
+            }
+        ),
+        "unmanaged_controls": any(
+            Document(path)._element.body.xpath(
+                "./w:sdt[not(w:sdtPr/w:tag[starts-with(@w:val,'SDOBJ/')])]"
+            )
+            for path in (original, edited)
+        ),
         "comments": notes,
         "scope": "正文纯文本和单个唯一编号平表，样式、页眉页脚及复杂对象另核",
     }
@@ -270,6 +285,7 @@ def main():
         "impact": "before after plans+",
         "merge": "old human fresh out",
         "recover": "md original edited out",
+        "objects": "old human fresh scope out",
         "styles": "source out",
         "word": "md meta out",
         "audit": "code plan source",
@@ -325,6 +341,10 @@ def main():
             "conflicts": conflicts,
             "status": "待核实" if conflicts else "已合并候选稿",
         }
+    if cmd == "objects":
+        from objects import transfer
+
+        return transfer(a.old, a.human, a.fresh, a.scope, a.out)
     if cmd == "recover":
         return recover(a.md, a.original, a.edited, a.out)
     if cmd == "styles":
