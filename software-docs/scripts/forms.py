@@ -114,7 +114,13 @@ def proposal_label(row):
         return ""
     if "reason" in proposed:
         return "\n" + proposed["reason"]
-    return "\n新版依据 " + proposed["source"] + "\n" + proposed["value"]
+    change = ""
+    if row.get("kind") != proposed.get("kind"):
+        labels = {"requirement": "需求", "context": "背景", "implementation": "实现"}
+        old = labels.get(row.get("kind"), "其他")
+        new = labels.get(proposed.get("kind"), "其他")
+        change = f"\n原分类为{old}，新分类为{new}。请另建批次重新取证并核对引用。"
+    return change + "\n新版依据 " + proposed["source"] + "\n" + proposed["value"]
 
 
 def can_accept(row):

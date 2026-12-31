@@ -112,14 +112,24 @@ def analyze(root, selection):
         require(
             quote and len(quote) <= 2000, "请指定非空且不超过2000字的资料片段 " + key
         )
+        kind = item.get("kind", "requirement")
+        require(
+            kind in ("requirement", "implementation", "context"),
+            "资料摘录类别无效 " + key,
+        )
         add(
             key,
-            "requirement",
+            kind,
             item["name"],
             quote,
             f"{name} 第{a}–{b}行",
             {"file": name, "lines": [a, b], "sha256": records[name]["sha256"]},
         )
+        rows[key]["group"] = {
+            "requirement": "资料摘录",
+            "implementation": "实现摘录",
+            "context": "背景资料",
+        }[kind]
     questions = dict(selection.get("questions", {}))
     if not docs:
         questions.setdefault("NEED-SCOPE", "请补充适用的需求和验收依据")
@@ -162,6 +172,8 @@ def prepare(root, selection, out, previous=None):
             elif (
                 prior.get("origin") == current["origin"]
                 and prior["name"] == current["name"]
+                and prior["scope"] == current["scope"]
+                and prior.get("kind") == current["kind"]
                 and not prior.get("conflict")
                 and not current.get("conflict")
             ):

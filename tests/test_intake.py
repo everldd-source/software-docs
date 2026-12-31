@@ -45,6 +45,55 @@ class Intake(unittest.TestCase):
         self.assertEqual(styles["heading"], "微软雅黑")
         self.assertEqual(styles["size"], 11)
 
+    def test_reclassification_requires_new_review(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+        from forms import ACCEPT_SOURCE, ALL, RECONFIRM, can_accept, import_form
+
+        item = self.spec["extracts"]["REQ"]
+        for bad in (None, "", "unknown", "result", []):
+            item["kind"] = bad
+            with self.assertRaisesRegex(ValueError, "类别"):
+                prepare(self.src, self.spec, self.d / "bad")
+        for old, new in [
+            ("requirement", "context"),
+            ("context", "requirement"),
+            ("implementation", "context"),
+        ]:
+            base = self.d / old
+            item["kind"] = old
+            prepare(self.src, self.spec, base)
+            prior = base / "facts.yaml"
+            db = library(prior)
+            db["facts"]["REQ"].update(status="已确认", value="保留旧稿")
+            write(prior, db, replace=True)
+            item["kind"] = new
+            dest = base / "next"
+            prepare(self.src, self.spec, dest, prior)
+            current = dest / "facts.yaml"
+            row = library(current)["facts"]["REQ"]
+            self.assertEqual(row["value"], "保留旧稿")
+            self.assertEqual(row["status"], "需核实")
+            self.assertTrue(row["conflict"])
+            self.assertEqual(row["proposed"]["kind"], new)
+            self.assertFalse(can_accept(row))
+            for index, option in enumerate(
+                ["已确认", RECONFIRM, ACCEPT_SOURCE, ALL[1]]
+            ):
+                doc = Document(dest / "项目信息确认表.docx")
+                tag = "all" if option == ALL[1] else "s:REQ"
+                node = doc._element.xpath(f"//w:sdt[w:sdtPr/w:tag[@w:val='{tag}']]")[0]
+                next(node.find(qn("w:sdtContent")).iter(qn("w:t"))).text = option
+                target = dest / f"trial{index}.docx"
+                doc.save(target)
+                before = library(current)["facts"]["REQ"]
+                import_form(current, target, True)
+                self.assertEqual(library(current)["facts"]["REQ"], before)
+            fresh = base / "fresh"
+            prepare(self.src, self.spec, fresh)
+            record = library(fresh / "facts.yaml")["facts"]["REQ"]
+            self.assertEqual((record["kind"], record["status"]), (new, "待确认"))
+
     def test_changed_sources(self):
         from check import check_snapshot
 
