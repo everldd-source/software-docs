@@ -82,7 +82,12 @@ def apply_template(path, meta, theme, client, edition):
     table = doc.tables[0]
     history = meta["history"] + [
         [f"V1.{i}", "2026-12-31", "全文", reason, "软件组"]
-        for i, reason in [(2, "修订未命中返回码"), (3, "修订重复登记返回码")]
+        for i, reason in [
+            (2, "修订未命中返回码"),
+            (3, "修订重复登记返回码"),
+            (4, "调整空查询应答"),
+            (5, "调整同号应答"),
+        ]
         if edition >= i
     ]
     for i, values in enumerate(history, 1):
@@ -109,7 +114,7 @@ def marker(color):
     return buffer
 
 
-def insert_card(doc, client, code, missing, duplicate):
+def insert_card(doc, client, code, missing, duplicate, *, plain=False):
     toc = next(p for p in doc.paragraphs if p.text == "目　录")
     intro = (
         f"按盒号查询时，未命中返回 {missing}。重复登记时返回 {duplicate}。"
@@ -142,8 +147,12 @@ def insert_card(doc, client, code, missing, duplicate):
     r.append(term)
     m.append(r)
     p._p.append(m)
-    block.append(t._tbl)
-    toc._p.addprevious(box)
+    if plain:
+        t.rows[0]._tr.get_or_add_trPr().append(el("tblHeader"))
+        toc._p.addprevious(t._tbl)
+    else:
+        block.append(t._tbl)
+        toc._p.addprevious(box)
 
 
 def edit(doc, client, code, edition):

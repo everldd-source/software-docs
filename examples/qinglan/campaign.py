@@ -18,7 +18,7 @@ from word import save
 
 def fixture(path, client, n):
     # Recreate only known, versioned demo sources. No code from user documents.
-    require(client in PROFILES and n in (1, 2, 3), "未知演练批次")
+    require(client in PROFILES and n in (1, 2, 3, 4, 5), "未知演练批次")
     for name in ("contract.md", "ql.py", "qualify.py", "scale.hex"):
         data = (EX / name).read_bytes()
         if name != "scale.hex":
@@ -26,8 +26,10 @@ def fixture(path, client, n):
                 b"BL01", f"BL{n + 1:02}".encode()
             )
             data = data.replace(b"MISS", b"NONE" if n == 1 else b"VOID")
-            if n == 3:
-                data = data.replace(b"DUP", b"SAME")
+            if n >= 3:
+                data = data.replace(b"DUP", b"HELD" if n == 5 else b"SAME")
+            if n >= 4:
+                data = data.replace(b"VOID", b"NULL")
         target = path / name
         if not target.exists():
             with target.open("xb") as f:
@@ -42,7 +44,9 @@ def fixture(path, client, n):
     qualify.CLIENT = client
 
 
-def prepare(root, client, n):
+def prepare(root, client, n, *, plain=False):
+    first = 3 if plain else 1
+    require(n in range(first, first + 3), "轮次不符")
     work = root / client / str(n)
     work.mkdir(parents=True)
     fixture(work, client, n)
@@ -61,20 +65,22 @@ def prepare(root, client, n):
     log = books.load_log(logfile)
     require(
         books.EDITION == n
-        and log["steps"][-1]["stdout"].strip() == ("NONE" if n == 1 else "VOID")
-        and log["steps"][-3]["stdout"].strip() == ("SAME" if n == 3 else "DUP"),
+        and log["steps"][-1]["stdout"].strip()
+        == {1: "NONE", 2: "VOID", 3: "VOID", 4: "NULL", 5: "NULL"}[n]
+        and log["steps"][-3]["stdout"].strip()
+        == {1: "DUP", 2: "DUP", 3: "SAME", 4: "SAME", 5: "HELD"}[n],
         "返回码与本轮预期不同",
     )
     records(log)
     form = work.parent / "template.docx"
-    if n == 1:
+    if n == first:
         template(form, client)
     audit_template(form)
     plans = {code: books.plan_for(code, log) for code in books.PACKET}
     for code, p in plans.items():
         guide(code, p)
-    books.generate(work / "auto", log, plans, form)
-    if n == 1:
+    books.generate(work / "auto", log, plans, form, plain=plain)
+    if n == first:
         return
     for name in ["draft", "rendered", "human"]:
         (work / name).mkdir()
@@ -89,26 +95,38 @@ def prepare(root, client, n):
     for new in sorted((work / "auto").glob("*.docx")):
         code = new.stem[2:]
         original = prior / "auto" / new.name
-        source = prior / ("rendered" if n == 3 else "auto") / new.name
+        source = prior / ("rendered" if n == first + 2 else "auto") / new.name
         key = scope(client, code)
         human = work / "human" / new.name
         d = Document(source)
-        if n == 3:
+        if n == first + 2:
             previous = json.loads((prior / "migration.json").read_text("utf8"))[
                 "objects"
             ][code]
             require(
                 sha(prior / "human" / new.name) == previous["human"], "上轮人工稿被改写"
             )
+            from unmarked import snapshot
+
+            inspect = snapshot if plain else lambda doc, key=key: observed(doc, key)
             require(
-                observed(d, key) == observed(Document(prior / "human" / new.name), key),
+                inspect(d) == inspect(Document(prior / "human" / new.name)),
                 "上轮渲染对象变化 " + code,
             )
-        edit(d, client, code, n)
-        save(d, human)
         dest = work / "draft" / new.name
-        moved = transfer(original, human, new, key, dest)
-        require(moved["transferred"] == ["handover"], "对象迁移不完整")
+        if plain:
+            from field_trial import revise
+            from unmarked import reconcile
+
+            revise(d, client, new.name[0], n)
+            save(d, human)
+            moved = reconcile(original, human, new, dest)
+            require(len(moved["changes"]) == 1, "应有一组现场改动")
+        else:
+            edit(d, client, code, n)
+            save(d, human)
+            moved = transfer(original, human, new, key, dest)
+            require(moved["transferred"] == ["handover"], "对象迁移不完整")
         info["objects"][code] = dict(
             moved,
             original=sha(original),
@@ -124,7 +142,7 @@ if __name__ == "__main__":
     task, folder, client, edition = sys.argv[1:]
     root = Path(folder).resolve()
     n = int(edition)
-    if task == "prepare":
-        prepare(root, client, n)
+    if task in ("prepare", "unmarked"):
+        prepare(root, client, n, plain=task == "unmarked")
     else:
         raise ValueError(task)

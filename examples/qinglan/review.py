@@ -83,7 +83,16 @@ def content_checks(doc, code, md, issues):
                 expected.append(line)
     if actual != expected:
         issues.append("正文或表题与受控文稿不同")
-    tables = [[[c.text for c in row.cells] for row in t.rows] for t in doc.tables[1:]]
+    # Front matter may contain independently verified customer tables.
+    body_tables = []
+    started = False
+    for block in doc.iter_inner_content():
+        if hasattr(block, "rows"):
+            if started:
+                body_tables.append(block)
+        elif block.style.name.lower().startswith("heading"):
+            started = True
+    tables = [[[c.text for c in row.cells] for row in t.rows] for t in body_tables]
     if [r for t in tables for r in t] != rows or len(tables) != sum(counts.values()):
         issues.append("表格或单元格与受控文稿不同")
     refs = [["QL-" + k, v["ref"][3]] for k, v in PACKET.items() if k != code]

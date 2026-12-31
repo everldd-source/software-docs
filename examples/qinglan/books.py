@@ -29,6 +29,8 @@ EDITION = {
     ("NONE", "DUP"): 1,
     ("VOID", "DUP"): 2,
     ("VOID", "SAME"): 3,
+    ("NULL", "SAME"): 4,
+    ("NULL", "HELD"): 5,
 }[(MISSING, DUPLICATE)]
 UPDATED = EDITION > 0
 VERSION, RELEASE, BASE = f"V1.{EDITION}", f"R{EDITION + 1:02}", f"BL{EDITION + 1:02}"
@@ -560,9 +562,9 @@ def plan_for(code, log):
         test_blocks(body, items)
     elif a == "N":
         items.update({"4": {"t": "T01 登记流程"}, "4.t.2": {}, "4.t.3": {}})
-    elif a == "P" and EDITION == 3:
+    elif a == "P" and EDITION in (3, 5):
         body["3.3"] = (
-            "本次更改 SW04。重复登记时返回 SAME，退出码仍为 1，首次记录不变。调用方须更新判重条件。库模式与镜像不变，已按 TC04 复测。"
+            f"本次更改 SW04。重复登记时返回 {DUPLICATE}，退出码仍为 1，首次记录不变。调用方须更新判重条件。库模式与镜像不变，已按 TC04 复测。"
         )
     elif a == "P" and UPDATED:
         body["3.3"] = (
@@ -589,7 +591,7 @@ def plan_for(code, log):
         # Migrate only controlled sample text, before the three-way merge.
         replacements = {
             "首版没有可比较的上一版。": "版本差异见 3.3。",
-            "这是首个演练版本": "这是第二个演练版本",
+            "这是首个演练版本": "这是修订后的演练版本",
             "本次为首版": "本次沿用原库模式",
             "首版发布号": "发布号",
             "首版": "修订版",
@@ -641,7 +643,7 @@ def plan_for(code, log):
     return p
 
 
-def generate(folder, log, plans=None, template=None):
+def generate(folder, log, plans=None, template=None, *, plain=False):
     db = library_data(log)
     docs = {}
     for code in PACKET:
@@ -722,7 +724,7 @@ def generate(folder, log, plans=None, template=None):
         if template:
             from customer import insert_card
 
-            insert_card(doc, SCOPE["client"], code, MISSING, DUPLICATE)
+            insert_card(doc, SCOPE["client"], code, MISSING, DUPLICATE, plain=plain)
         add_body(doc, md, ROOT, theme)
         for t in doc.tables[1:]:
             header = t.cell(0, 0).text
