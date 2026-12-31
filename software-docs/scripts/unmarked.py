@@ -1,5 +1,6 @@
 """Recover native body objects without bookmarks, captions or content controls."""
 
+import itertools
 from collections import Counter
 from copy import deepcopy
 from pathlib import Path
@@ -70,7 +71,6 @@ def locate(body, labels, shared):
         )
         require(left and right, f"第{i + 1}块缺唯一上下文，保留原件")
         group = groups.setdefault((left, right), [])
-        require(not group or group[-1] + 1 == i, "上下文重复或多对象位置不明确")
         group.append(i)
     return groups
 
@@ -132,7 +132,28 @@ def split_repeated(bodies, groups, pairs):
         seqs = [
             [body[i] for i in seq] for body, seq in zip(bodies, indexes, strict=True)
         ]
-        if all(len(set(map(shape, seq))) == len(seq) for seq in seqs):
+        # Repeated captions often leave ordinary paragraphs between floating objects.
+        separators = []
+        for body, idx in zip(bodies, indexes, strict=True):
+            gaps = []
+            for left, right in itertools.pairwise(idx):
+                gap = body[left + 1 : right]
+                require(
+                    all(
+                        p.tag == qn("w:p")
+                        and not query(p, ".//w:fldChar|.//w:hyperlink|.//w:sectPr")
+                        for p in gap
+                    ),
+                    "重复对象间隔结构待核",
+                )
+                gaps.append(["".join(query(p, ".//w:t/text()")) for p in gap])
+            separators.append(gaps)
+        spaced = any(any(v) for v in separators)
+        if spaced:
+            require(
+                separators[0] == separators[1] == separators[2], "重复对象间隔不一致"
+            )
+        if not spaced and all(len(set(map(shape, seq))) == len(seq) for seq in seqs):
             continue
         require(len(set(map(len, indexes))) == 1, "重复对象数量不符，需核实增删")
         old, manual, new = indexes
@@ -169,12 +190,15 @@ def split_repeated(bodies, groups, pairs):
     return changes
 
 
-def partition(group, changes, side):
+def partition(group, changes, side, *, saved=False):
     for key, triples in changes.items():
         indices = group.pop(key, None)
-        require(indices == sorted(row[side] for row in triples), "选位回读位置不一致")
+        expected = sorted(row[side] for row in triples)
+        require(indices and len(indices) == len(expected), "选位回读对象数量不一致")
+        offset = indices[0] - expected[0] if saved else 0
+        require(indices == [v + offset for v in expected], "选位回读位置不一致")
         for j, row in enumerate(triples):
-            group[(*key, j)] = [row[side]]
+            group[(*key, j)] = [row[side] + offset]
 
 
 def reconcile(old, human, fresh, out, *, decision=None):
@@ -290,7 +314,7 @@ def reconcile(old, human, fresh, out, *, decision=None):
     result = roundtrip(c)
     saved = list(result._element.body)
     matched = locate(saved, anchors(saved), shared)
-    partition(matched, splits, 2)
+    partition(matched, splits, 2, saved=True)
     require(matched.keys() == edited.keys() | generated.keys(), "回读对象区间变化")
     for key, indices in matched.items():
         source = (

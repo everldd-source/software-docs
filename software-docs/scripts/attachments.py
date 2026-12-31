@@ -43,115 +43,237 @@ def bounds(z, count, size):
     )
 
 
-def spreadsheet(blob):
-    """A narrow data-only profile. Unknown packages stay in the original."""
-    require(is_zipfile(BytesIO(blob)), "附件不是原生工作簿")
-    with ZipFile(BytesIO(blob)) as z:
-        bounds(z, 128, 16 * 1024 * 1024)
-        roots = {name: xml(z.read(name)) for name in z.namelist()}
-    require(
+MIME = "application/vnd.openxmlformats-officedocument."
+WORKBOOK = "xl/workbook.xml"
+ENTRY = "_rels/.rels"
+LINKS = "xl/_rels/workbook.xml.rels"
+PARTS = {
+    WORKBOOK: (RT.OFFICE_DOCUMENT, XLSX + ".main+xml", SHEET + "workbook"),
+    "xl/styles.xml": (
+        REL + "styles",
+        MIME + "spreadsheetml.styles+xml",
+        SHEET + "styleSheet",
+    ),
+    "xl/theme/theme1.xml": (REL + "theme", MIME + "theme+xml", qn("a:theme")),
+    "docProps/core.xml": (
+        PKG[1:-1] + "/metadata/core-properties",
+        "application/vnd.openxmlformats-package.core-properties+xml",
+        qn("cp:coreProperties"),
+    ),
+    "docProps/app.xml": (
+        REL + "extended-properties",
+        MIME + "extended-properties+xml",
+        "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties",
+    ),
+}
+
+
+def check_parts(roots):
+    sheets = {
+        n for n in roots if re.fullmatch(r"xl/worksheets/sheet[1-9][0-9]*\.xml", n)
+    }
+    parts = {k: v for k, v in PARTS.items() if k in roots}
+    parts.update(
         {
-            "[Content_Types].xml",
-            "_rels/.rels",
-            "xl/workbook.xml",
-            "xl/_rels/workbook.xml.rels",
+            name: (
+                REL + "worksheet",
+                MIME + "spreadsheetml.worksheet+xml",
+                SHEET + "worksheet",
+            )
+            for name in sheets
         }
-        <= roots.keys(),
-        "附件不完整",
     )
-    sheets = set()
-    targets = {}
-    for name, root in roots.items():
-        if name.endswith(".rels"):
-            require(
-                name in ("_rels/.rels", "xl/_rels/workbook.xml.rels")
-                and root.tag == PKG + "Relationships",
-                "非常规附件关系",
-            )
-            for r in root:
-                kind = r.get("Type", "")
-                target = r.get("Target", "")
-                require(
-                    r.tag == PKG + "Relationship"
-                    and r.get("TargetMode", "Internal") == "Internal"
-                    and kind.startswith(REL)
-                    and r.get("Id"),
-                    "附件外链或关系无效",
-                )
-                if name == "_rels/.rels":
-                    require(
-                        len(root) == 1
-                        and kind == RT.OFFICE_DOCUMENT
-                        and target.lstrip("/") == "xl/workbook.xml",
-                        "工作簿入口无效",
-                    )
-                else:
-                    path = target[1:] if target.startswith("/") else "xl/" + target
-                    require(
-                        kind == REL + "worksheet"
-                        and path in roots
-                        and re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", path)
-                        and r.get("Id") not in targets,
-                        "附件含非数据表依赖",
-                    )
-                    targets[r.get("Id")] = path
-        elif name == "[Content_Types].xml":
-            require(root.tag == TYPES + "Types", "附件类型表异常")
-            for child in root:
-                ctype = child.get("ContentType")
-                if child.tag == TYPES + "Default":
-                    require(
-                        child.get("Extension") == "rels"
-                        and ctype
-                        == "application/vnd.openxmlformats-package.relationships+xml",
-                        "未知默认类型",
-                    )
-                else:
-                    part = child.get("PartName", "").lstrip("/")
-                    require(
-                        child.tag == TYPES + "Override"
-                        and part in roots
-                        and ctype
-                        == (
-                            XLSX + ".main+xml"
-                            if part == "xl/workbook.xml"
-                            else XLSX[:-5] + "worksheet+xml"
-                        ),
-                        "附件类型异常",
-                    )
-        elif name == "xl/workbook.xml":
-            require(
-                root.tag == SHEET + "workbook"
-                and all(
-                    e.tag in {SHEET + t for t in ("workbook", "sheets", "sheet")}
-                    for e in root.iter()
-                ),
-                "非纯数据工作簿",
-            )
-        else:
-            require(
-                re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", name)
-                and root.tag == SHEET + "worksheet",
-                "未知附件部件",
-            )
-            sheets.add(name)
-            for e in root.iter():
-                require(
-                    e.tag
-                    in {
-                        SHEET + t
-                        for t in ("worksheet", "sheetData", "row", "c", "v", "is", "t")
-                    },
-                    "附件含公式或未批准内容",
-                )
-    refs = [s.get(RID) for s in roots["xl/workbook.xml"].iter(SHEET + "sheet")]
     require(
         sheets
-        and len(refs) == len(sheets) == len(targets)
-        and set(refs) == targets.keys()
-        and set(targets.values()) == sheets,
-        "工作表关系不一致",
+        and WORKBOOK in parts
+        and roots.keys() == set(parts) | {ENTRY, LINKS, "[Content_Types].xml"},
+        "工作簿缺件或含未知部件",
     )
+    types = roots["[Content_Types].xml"]
+    require(types.tag == TYPES + "Types", "附件类型表异常")
+    defaults = {
+        "rels": "application/vnd.openxmlformats-package.relationships+xml",
+        "xml": "application/xml",
+    }
+    declared = set()
+    for child in types:
+        if child.tag == TYPES + "Default":
+            ext = child.get("Extension")
+            require(
+                ext in defaults and child.get("ContentType") == defaults.pop(ext),
+                "未知默认类型",
+            )
+        else:
+            name = child.get("PartName", "").removeprefix("/")
+            require(
+                child.tag == TYPES + "Override"
+                and name in parts
+                and name not in declared
+                and child.get("ContentType") == parts[name][1],
+                "附件类型异常",
+            )
+            declared.add(name)
+    require(declared == parts.keys() and "rels" not in defaults, "附件类型声明不完整")
+    visited = set()
+    linked = set()
+    for name in (ENTRY, LINKS):
+        require(roots[name].tag == PKG + "Relationships", "附件关系表异常")
+        ids = set()
+        for r in roots[name]:
+            target = r.get("Target", "")
+            path = (
+                target[1:]
+                if target.startswith("/")
+                else ("" if name == ENTRY else "xl/") + target
+            )
+            rid = r.get("Id")
+            require(
+                r.tag == PKG + "Relationship"
+                and r.get("TargetMode", "Internal") == "Internal"
+                and rid
+                and rid not in ids
+                and path in parts
+                and path not in visited
+                and (name == ENTRY)
+                == (path == WORKBOOK or path.startswith("docProps/"))
+                and r.get("Type") == parts[path][0]
+                and roots[path].tag == parts[path][2],
+                "附件外链、重复或无效依赖",
+            )
+            ids.add(rid)
+            visited.add(path)
+            if path in sheets:
+                linked.add(rid)
+    require(visited == parts.keys(), "附件存在孤立部件")
+    refs = [s.get(RID) for s in roots[WORKBOOK].iter(SHEET + "sheet")]
+    require(len(refs) == len(sheets) and linked == set(refs), "工作表关系不一致")
+    return sheets
+
+
+def style_count(styles):
+    if styles is None:
+        return 1
+
+    def group(tag):
+        node = styles.find(SHEET + tag)
+        require(
+            node is not None and len(node) > 0 and node.get("count") == str(len(node)),
+            "附件样式数量错误",
+        )
+        return node
+
+    xfs = group("cellXfs")
+    for node in styles.iter():
+        require(
+            node.tag.startswith(SHEET)
+            and node.tag
+            not in {SHEET + k for k in ("numFmt", "extLst", "f", "formula")},
+            "自定义格式或样式待核",
+        )
+    limits = {
+        key: len(group(name))
+        for key, name in (
+            ("fontId", "fonts"),
+            ("borderId", "borders"),
+            ("fillId", "fills"),
+            ("xfId", "cellStyleXfs"),
+        )
+    }
+    for xf in styles.iter(SHEET + "xf"):
+        require(
+            xf.get("numFmtId", "0") in {"0", "1", "2", "3", "4", "49"}, "数值格式待核"
+        )
+        for key, limit in limits.items():
+            index = xf.get(key, "0")
+            require(index.isdecimal() and int(index) < limit, "附件格式索引越界")
+    return len(xfs)
+
+
+def spreadsheet(blob):
+    """Accept only internal data sheets, with optional standard formatting."""
+    require(is_zipfile(BytesIO(blob)), "附件不是原生工作簿")
+    limit = 16 * 1024 * 1024
+    with ZipFile(BytesIO(blob)) as z:
+        bounds(z, 128, limit)
+        roots = {}
+        for name in z.namelist():
+            with z.open(name) as f:
+                data = f.read(limit + 1)
+            limit -= len(data)
+            require(limit >= 0, "附件过大")
+            roots[name] = xml(data)
+    sheets = check_parts(roots)
+    count = style_count(roots.get("xl/styles.xml"))
+    book_tags = {
+        "workbook",
+        "workbookPr",
+        "workbookProtection",
+        "bookViews",
+        "workbookView",
+        "sheets",
+        "sheet",
+        "definedNames",
+        "calcPr",
+        "fileVersion",
+    }
+    sheet_tags = {
+        "worksheet",
+        "sheetPr",
+        "outlinePr",
+        "pageSetUpPr",
+        "dimension",
+        "sheetViews",
+        "sheetView",
+        "pane",
+        "selection",
+        "sheetFormatPr",
+        "cols",
+        "col",
+        "sheetData",
+        "row",
+        "c",
+        "v",
+        "is",
+        "t",
+        "pageMargins",
+        "mergeCells",
+        "mergeCell",
+    }
+    for name, root in roots.items():
+        if name in (ENTRY, LINKS, "[Content_Types].xml"):
+            continue
+        for e in root.iter():
+            require(
+                isinstance(e.tag, str)
+                and (
+                    e.tag == SHEET + "sheet"
+                    or not any(k.startswith("{" + REL[:-1] + "}") for k in e.attrib)
+                ),
+                "附件含未批准引用",
+            )
+            if name == WORKBOOK or name in sheets:
+                require(
+                    e.tag.startswith(SHEET)
+                    and ET.QName(e).localname
+                    in (book_tags if name == WORKBOOK else sheet_tags),
+                    "附件含公式或未批准内容",
+                )
+                require(
+                    e.get("state", "visible") == "visible"
+                    and e.get("hidden", "0") in ("0", "false")
+                    and e.get("showZeros", "1") in ("1", "true"),
+                    "隐藏单元格或工作表",
+                )
+                if e.tag in (SHEET + "row", SHEET + "col", SHEET + "c"):
+                    idx = e.get("s", e.get("style", "0"))
+                    require(idx.isdecimal() and int(idx) < count, "单元格样式越界")
+            elif name == "xl/theme/theme1.xml":
+                require(
+                    e.tag.startswith(qn("a:theme").split("}")[0] + "}")
+                    and ET.QName(e).localname
+                    not in {"blip", "extLst", "hlinkClick", "hlinkHover"},
+                    "未知主题内容",
+                )
 
 
 def part(doc, item, attr, kind):
