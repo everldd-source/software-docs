@@ -141,6 +141,8 @@ if ($LASTEXITCODE) { throw '判读复核或打包失败' }
 
 要演练多表二进制附件和嵌套组合，使用新的输出目录，将 native 模式换成 portfolio。三轮均带登记表、逐轮追加的交接记录和 40 行抽查明细。图形中左侧步骤和过渡图元组成子组，分别采用燕尾箭头、菱形和右箭头。后续版本先读取上轮实际重存的表格，核实历史未变后再追加。模拟附件使用已知数据，禁止套用到未确认的客户内容。
 
+要复现三层组合及静态文本附件，将 portfolio 换成 packets。每册另附一份 TXT 和一份 CSV。过渡图元旁的子组按二分之一缩放，含登记框和随版本变换的三角形、六边形或加号。按[附件核对说明](../../software-docs/references/attachments.md)确认可迁移范围。
+
 未配对盲测使用已渲染的 20 册和一份独立的 UTF-8 文本，每行一句，共 20 至 500 句。每句各插入一个段落和另一册的表格，计分去重。测试副本不进入成品。以项目根目录为起点运行
 
 ```powershell
@@ -149,5 +151,7 @@ python -B examples/qinglan/discovery_trial.py lock build/tests/blind $topics
 # 保存上一步打印的摘要，取得答案后再执行
 python -B examples/qinglan/discovery_trial.py score build/tests/blind $lines $key $hash
 ```
+
+测量低字面相似度时，按[本地语义检索说明](../../software-docs/references/discovery.md)配置模型，将模型目录作为 prepare 的最后一个参数，紧接在 `$lines` 后。锁定时绑定字符检索和向量检索的结果。score 分别统计这两条路径、两者合并、独立归组和最终判读。测试集扩大至 160 句时，共有 12720 个无向组合。揭晓后引入的上版补查单列复测。
 
 `$topics` 按[开放分组](../../software-docs/references/discovery.md)填写，并增加 conflicts 数组。每项包含两个已归组段号组成的 ids 和判为冲突的 reason。每条新增陈述都要归组或列为单独待复核。样本行号不用于分组。冻结时绑定样本文件摘要，改序后须重新生成。答案文件按原样本行号列出相关句对，用英文逗号分隔，例如 `01-03A,02-06B`。A 表示可并存，B 表示冲突。其余为无关对。编号位数与总句数一致，左侧补零，例如 120 句时写作 `001-003A`。score.json 只统计新增样本内部的无向组合，120 句对应 7140 对。

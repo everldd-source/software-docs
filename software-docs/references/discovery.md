@@ -16,3 +16,16 @@
 ## 盲测与复算
 
 独立出题方保管答案。冻结样本、文档批次、候选列表和模型判读后才对照答案。分别报告检索召回、模型归组、冲突命中和误报。针对揭晓后发现的问题做的复测另列，不能回填首次盲测。
+
+## 本地语义检索
+
+可选环境使用 numpy、onnxruntime 和 tokenizers。本轮验证版本分别为 2.6.0、1.32.0 和 0.22.2。将 Xenova/bge-small-zh-v1.5 的修订版 `75c43b069aac4d136ba6bc1122f995fedcfd2781` 中的 `onnx/model_quantized.onnx` 和 `tokenizer.json` 平放到同一可信目录，例如仓库的 build/semantic/bge-small-zh。脚本先按内置 SHA-256 核对文件，再用本地 CPU 推理。推理不下载模型，不上传正文。缺少依赖或文件时记录未运行的步骤，摘要不符时停用该模型，不以客户文件替换。
+
+```powershell
+python -B scripts/discovery.py 分段.json 向量.json --model $model --previous 上版分段.json
+python -B scripts/discovery.py 分段.json 对照.json 主题.json --model $model --previous 上版分段.json
+```
+
+无上版时省略 `--previous` 和对应文件。第一条命令保存独立向量结果，第二条同时运行字符检索、向量检索并合入开放分组。每段在全批中另取至多五个跨文档语义候选。检查向量结果的 truncated 列表，超过 512 个词元的段落要读完整原文。上版必须来自同一客户、同一项目，程序检查分段摘要及文件名集合。对上版未出现的原文再在这些新增原文中取前五名，change_candidates 只列全批候选之外的部分。只移动位置的旧句不会算作新句。semantic_only 列出字符检索未找到的向量候选。
+
+低相似度统计采用 NFKC 规范化、大小写折叠、仅保留字母和数字后的连续双字符集合。两句集合的交集大小除以并集大小不超过 0.10 时计入，并集为空时排除。检索命中只代表进入复核范围，不能作为语义冲突结论。
