@@ -93,3 +93,59 @@ class Native(unittest.TestCase):
         shape.set(qn("r:id"), "rId7")
         with self.assertRaisesRegex(ValueError, "链接"):
             primary(p._p)
+
+    def test_mixed_book_and_noncanonical_records(self):
+        import datetime
+        from struct import unpack_from
+
+        import xlwt
+        from binary_sheet import build_book
+        from drawing_trial import ledger
+
+        tables = ledger("pine", "STR", 6)
+        tables["历史"] = [[-12, True, False, 3.145], [-0.25, 0, 2, 9.875]]
+        raw = build_book(tables)
+        self.assertGreater(len(raw), 5632)
+        for blob in raw, office_layout(raw):
+            clean, values = reconstruct(blob)
+            self.assertEqual(values, tables)
+            self.assertIs(values["历史"][0][1], True)
+            self.assertEqual(clean, office_layout(raw))
+        from io import BytesIO
+
+        book = xlwt.Workbook()
+        book.add_sheet("登记").write(
+            0, 0, datetime.date(2026, 1, 1), xlwt.easyxf(num_format_str="YYYY-MM-DD")
+        )
+        buf = BytesIO()
+        book.save(buf)
+        for corrupt in [
+            buf.getvalue(),
+            build([[xlwt.Formula("1+1")]]),
+            build_book({"甲": [[1]], "乙": [["@外部"]]}),
+            build_book({"登记": [[1]] * 257}),
+        ]:
+            with self.assertRaises(ValueError):
+                reconstruct(corrupt)
+        pos = 512
+        changes = {0x205: 7, 0x85: 4, 0xFD: 6}
+        while changes:
+            tag, size = unpack_from("<HH", raw, pos)
+            if tag in changes:
+                bad = bytearray(raw)
+                bad[pos + 4 + changes.pop(tag)] ^= 1
+                with self.assertRaises(ValueError):
+                    reconstruct(bad)
+            pos += 4 + size
+
+    def test_nested_group_and_unsupported_child(self):
+        from drawings import WPG
+
+        doc = Document()
+        add_shape(doc.add_paragraph(), True, 5, "285577", nested=True)
+        tree = snapshot(doc)[0]["floating"][0]["drawing"]
+        self.assertEqual(tree["children"][0]["children"][1]["kind"], "diamond")
+        sub = next(doc._element.iter(WPG + "grpSp"))
+        sub.remove(sub[-1])
+        with self.assertRaises(ValueError):
+            snapshot(doc)

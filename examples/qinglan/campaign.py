@@ -44,7 +44,9 @@ def fixture(path, client, n):
     qualify.CLIENT = client
 
 
-def prepare(root, client, n, *, plain=False, extended=False, native=False):
+def prepare(
+    root, client, n, *, plain=False, extended=False, native=False, portfolio=False
+):
     first = 3 if plain else 1
     require(n in range(first, first + (4 if extended else 3)), "轮次不符")
     work = root / client / str(n)
@@ -132,7 +134,7 @@ def prepare(root, client, n, *, plain=False, extended=False, native=False):
                 if native:
                     from drawing_trial import revise_native
 
-                    binary = revise_native(d, client, code, n)
+                    binary = revise_native(d, client, code, n, portfolio=portfolio)
             save(d, human)
             if extended:
                 decision = proposal(original, human, new)
@@ -173,14 +175,15 @@ if __name__ == "__main__":
     task, folder, client, edition = sys.argv[1:]
     root = Path(folder).resolve()
     n = int(edition)
-    if task in ("prepare", "unmarked", "extended", "native"):
+    if task in ("prepare", "unmarked", "extended", "native", "portfolio"):
         prepare(
             root,
             client,
             n,
             plain=task != "prepare",
-            extended=task in ("extended", "native"),
-            native=task == "native",
+            extended=task in ("extended", "native", "portfolio"),
+            native=task in ("native", "portfolio"),
+            portfolio=task == "portfolio",
         )
     else:
         raise ValueError(task)

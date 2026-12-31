@@ -1,6 +1,6 @@
 """Simulated customer edits made on local, generated Word drafts only."""
 
-from binary_sheet import OLE_TYPE, build, office_layout
+from binary_sheet import OLE_TYPE, build, build_book, office_layout, reconstruct
 from complex_trial import attach
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.part import Part
@@ -27,7 +27,7 @@ def box(x, width, height, color, text="", geom="rect"):
         </wps:wsp>"""
 
 
-def add_shape(p, group, n, color):
+def add_shape(p, group, n, color, *, nested=False):
     width = 1800000 if group else 2196000
     height = 252000
     off = 1260000 if group else 3276000
@@ -40,6 +40,14 @@ def add_shape(p, group, n, color):
         </a:xfrm></wpg:grpSpPr>
         {box(0, 650000, height, color, "登记")}{box(680000, 440000, height, ["B07B31", "3B8B82", "825B85"][n - 4], geom="rightArrow")}
         {box(1150000, 650000, height, color, "核对")}</wpg:wgp>"""
+        if nested:
+            marker = ["chevron", "diamond", "rightArrow"][n - 4]
+            content = content.replace('prst="rightArrow"', f'prst="{marker}"')
+            # The leading state and its transition move as one sub-group.
+            prefix = '<wpg:grpSp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1120000" cy="252000"/><a:chOff x="0" y="0"/><a:chExt cx="1120000" cy="252000"/></a:xfrm></wpg:grpSpPr>'
+            content = content.replace("<wps:wsp>", prefix + "<wps:wsp>", 1)
+            cut = content.rfind("<wps:wsp>")
+            content = content[:cut] + "</wpg:grpSp>" + content[cut:]
     else:
         content = box(0, width, height, color, label + " · 保留首次登记值")
     drawing = parse_xml(f"""<w:drawing {nsdecls("w", "a", "wp")} xmlns:wps="{WPS}" xmlns:wpg="{WPG}">
@@ -54,9 +62,19 @@ def add_shape(p, group, n, color):
     p.add_run()._r.append(drawing)
 
 
-def add_legacy(p, client, code, n):
+def ledger(client, code, n):
+    return {
+        "登记": [["客户", "文种", "复核轮次"], [client, code, str(n - 3)]],
+        "交接记录": [["版本", "复称示例（克）", "已复读"]]
+        + [[f"V1.{i}", (i - 3) * 1250, i >= 5] for i in range(4, n + 1)],
+        "抽查明细": [["样例", "毛重（千克）", "皮重（千克）", "保留首笔"]]
+        + [[f"B{i:04}", 1.125 + i * 0.125, 0.125, True] for i in range(1, 41)],
+    }
+
+
+def add_legacy(p, client, code, n, sheets=None):
     rows = [["客户", "文种", "复核轮次"], [client, code, str(n - 3)]]
-    data = office_layout(build(rows))
+    data = office_layout(build_book(sheets) if sheets else build(rows))
     run = p.add_run()
     attach(run, b"", "486577")
     obj = query(run._r, ".//w:object")[0]
@@ -74,7 +92,7 @@ def add_legacy(p, client, code, n):
     return data
 
 
-def revise_native(doc, client, code, n):
+def revise_native(doc, client, code, n, *, portfolio=False):
     from baseline import require
     from customer import PROFILES
     from docx.shared import Pt
@@ -83,6 +101,7 @@ def revise_native(doc, client, code, n):
 
     end = doc.tables[1]._tbl.getnext().getnext()
     color = PROFILES[client][1]
+    sheets = ledger(client, code, n) if portfolio else None
     if n == 4:
         p = doc.add_paragraph()
         end.addnext(p._p)
@@ -91,11 +110,18 @@ def revise_native(doc, client, code, n):
         p = Paragraph(end.getnext(), doc)
         primary(p._p)
         require(len(query(p._p, ".//wp:anchor")) == 2, "上轮图形丢失")
+        if portfolio:
+            rid = query(p._p, ".//w:object")[0][-1].get(qn("r:id"))
+            _, old = reconstruct(doc.part.rels[rid].target_part.blob)
+            require(old == ledger(client, code, n - 1), "上轮交接工作簿不一致")
+            old["登记"][1][2] = str(n - 3)
+            old["交接记录"].append(sheets["交接记录"][-1])
+            sheets = old
         for run in query(p._p, "./w:r[w:object or w:drawing]"):
             for obj in query(run, ".//w:object"):
                 doc.part.drop_rel(obj[-1].get(qn("r:id")))
             p._p.remove(run)
-    payload = add_legacy(p, client, code, n)
-    add_shape(p, True, n, color)
+    payload = add_legacy(p, client, code, n, sheets)
+    add_shape(p, True, n, color, nested=portfolio)
     add_shape(p, False, n, color)
     return payload

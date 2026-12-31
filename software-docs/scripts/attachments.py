@@ -363,7 +363,7 @@ def embedded(doc, node):
         clean, rows = reconstruct(book.blob)
         return {
             "xls": sha256(clean).hexdigest(),
-            "rows": rows,
+            ("sheets" if isinstance(rows, dict) else "rows"): rows,
             "preview": sha256(preview(doc, shape).blob).hexdigest(),
             "size": shape.get("style"),
         }

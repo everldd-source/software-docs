@@ -16,7 +16,7 @@ WPS = "{" + S + "}"
 WPG = "{" + G + "}"
 ALLOWED = {
     *(WPS + k for k in ["wsp", "cNvPr", "cNvSpPr", "spPr", "txbx", "bodyPr"]),
-    *(WPG + k for k in ["wgp", "cNvGrpSpPr", "grpSpPr", "cNvPr"]),
+    *(WPG + k for k in ["wgp", "grpSp", "cNvGrpSpPr", "grpSpPr", "cNvPr"]),
     *(
         qn("a:" + k)
         for k in [
@@ -103,6 +103,17 @@ def passive(root, allowed):
             )
 
 
+PRESETS = {
+    "rect": "202",
+    "rightArrow": "13",
+    "leftArrow": "66",
+    "chevron": "55",
+    "diamond": "4",
+    "ellipse": "oval",
+    "roundRect": "roundrect",
+}
+
+
 def geometry(anchor):
     graphic = anchor.find(qn("a:graphic"))
     require(graphic is not None and len(graphic) == 1, "图形主体缺失")
@@ -110,6 +121,7 @@ def geometry(anchor):
     if data.get("uri") not in (S, G):
         return None
     passive(anchor, ALLOWED)
+    require(sum(1 for _ in anchor.iter(WPS + "wsp")) <= 64, "图元数量超限")
     require(
         len(data) == 1
         and data[0].tag == (WPG + "wgp" if data.get("uri") == G else WPS + "wsp"),
@@ -122,7 +134,7 @@ def geometry(anchor):
 
     def read(e, depth):
         require(depth <= 5, "图形嵌套过深")
-        group = e.tag == WPG + "wgp"
+        group = e.tag in (WPG + "wgp", WPG + "grpSp")
         properties = e.find(WPG + "grpSpPr" if group else WPS + "spPr")
         require(properties is not None, "缺少图形属性")
         trans = properties.find(qn("a:xfrm"))
@@ -130,10 +142,12 @@ def geometry(anchor):
         out = {"transform": [dict(v.attrib) for v in trans]}
         if group:
             children = [
-                read(v, depth + 1) for v in e if v.tag in (WPS + "wsp", WPG + "wgp")
+                read(v, depth + 1) for v in e if v.tag in (WPS + "wsp", WPG + "grpSp")
             ]
             require(
-                2 <= len(children) <= 32 and len(children) + 2 == len(e),
+                2 <= len(children) <= 32
+                and len(children) + 2 + int(e.find(WPG + "cNvPr") is not None)
+                == len(e),
                 "组合子图元异常",
             )
             out["children"] = children
@@ -142,7 +156,7 @@ def geometry(anchor):
             color = properties.find(qn("a:solidFill") + "/" + qn("a:srgbClr"))
             require(
                 geom is not None
-                and geom.get("prst") in ("rect", "rightArrow", "ellipse", "roundRect")
+                and geom.get("prst") in PRESETS
                 and color is not None
                 and properties.find(qn("a:ln") + "/" + qn("a:noFill")) is not None,
                 "未知图元样式",
@@ -208,6 +222,77 @@ def shadow(value):
                 )
 
 
+def verify_fallback(modern, parent):
+    """Match each coordinate space and sibling order, including nested groups."""
+
+    def children(node):
+        return [
+            v
+            for v in node
+            if v.tag in (V + "group", V + "shape", V + "oval", V + "roundrect")
+        ]
+
+    def match(a, b):
+        group = a.tag in (WPG + "wgp", WPG + "grpSp")
+        trans = next(a.iter(qn("a:xfrm")))
+        require((b.tag == V + "group") == group, "主备组合层级不一致")
+        if b.getparent().tag == V + "group":
+            style = dict(
+                v.split(":", 1) for v in b.get("style", "").split(";") if ":" in v
+            )
+            for prop, coord, elem in (
+                ("left", "x", 0),
+                ("top", "y", 0),
+                ("width", "cx", 1),
+                ("height", "cy", 1),
+            ):
+                require(
+                    abs(float(style.get(prop, "0")) * 100 - int(trans[elem].get(coord)))
+                    <= 50,
+                    "主备子图位置不一致",
+                )
+        if group:
+            for attr, elem, keys in (
+                ("coordorigin", 2, ("x", "y")),
+                ("coordsize", 3, ("cx", "cy")),
+            ):
+                values = b.get(attr, "0,0").split(",")
+                require(
+                    len(values) == 2
+                    and all(
+                        abs(int(v) * 100 - int(trans[elem].get(k))) <= 50
+                        for v, k in zip(values, keys, strict=True)
+                    ),
+                    "主备组合坐标系不一致",
+                )
+            parts = [v for v in a if v.tag in (WPG + "grpSp", WPS + "wsp")]
+            legacy = children(b)
+            require(len(parts) == len(legacy), "主备图元数量不一致")
+            for x, y in zip(parts, legacy, strict=True):
+                match(x, y)
+        else:
+            color = next(a.iter(qn("a:srgbClr"))).get("val")
+            require(
+                b.get("fillcolor", "").lower() == "#" + color.lower(), "主备颜色不一致"
+            )
+            kind = PRESETS[next(a.iter(qn("a:prstGeom"))).get("prst")]
+            if kind.isdigit():
+                require(
+                    b.tag == V + "shape" and b.get("type") == "#_x0000_t" + kind,
+                    "主备图元类型不一致",
+                )
+            else:
+                require(
+                    b.tag == V + kind and b.get("type") is None,
+                    "主备基础图元类型不一致",
+                )
+
+    roots = children(parent)
+    require(len(roots) == 1, "备用根图元不唯一")
+    match(modern, roots[0])
+    return roots[0]
+
+
 def primary(root):
     """Use only on an in-memory working copy. Do not edit any source files."""
     for alt in list(root.iter(MC + "AlternateContent")):
@@ -240,6 +325,8 @@ def primary(root):
                     for k in [
                         "group",
                         "shape",
+                        "oval",
+                        "roundrect",
                         "shapetype",
                         "path",
                         "stroke",
@@ -270,40 +357,7 @@ def primary(root):
             ]
 
         require(texts(anchor) == texts(fallback), "主备文字不一致")
-        visible = list(fallback.iter(V + "shape"))
-        leaves = list(anchor.iter(WPS + "wsp"))
-        require(len(visible) == len(leaves), "主备图元数量不一致")
-        for a, b in zip(leaves, visible, strict=True):
-            color = next(a.iter(qn("a:srgbClr"))).get("val")
-            require(
-                b.get("fillcolor", "").lower() == "#" + color.lower(), "主备颜色不一致"
-            )
-            preset = next(a.iter(qn("a:prstGeom"))).get("prst")
-            require(
-                {"rect": "#_x0000_t202", "rightArrow": "#_x0000_t13"}.get(preset)
-                == b.get("type"),
-                "主备图元类型不一致",
-            )
-            if b.getparent().tag == V + "group":
-                attrs = dict(
-                    v.split(":", 1) for v in b.get("style", "").split(";") if ":" in v
-                )
-                xfrm = next(a.iter(qn("a:xfrm")))
-                for prop, coord, elem in (
-                    ("left", "x", 0),
-                    ("top", "y", 0),
-                    ("width", "cx", 1),
-                    ("height", "cy", 1),
-                ):
-                    require(
-                        abs(
-                            float(attrs.get(prop, "0")) * 100
-                            - int(xfrm[elem].get(coord))
-                        )
-                        <= 50,
-                        "主备子图位置不一致",
-                    )
-        base = next(e for e in fallback if e.tag in (V + "group", V + "shape"))
+        base = verify_fallback(anchor.find(".//" + qn("a:graphicData"))[0], fallback)
         styles = dict(
             v.split(":", 1) for v in base.get("style", "").split(";") if ":" in v
         )

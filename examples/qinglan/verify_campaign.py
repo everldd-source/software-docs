@@ -212,8 +212,25 @@ def verify(work, client, n, dest):
                         caption = ["初次交接", "再次复核", "终次复核"][
                             n - 4
                         ] + " · 保留首次登记值"
+                        attachment = last["attachments"][0]
+                        if "sheets" in attachment:
+                            from drawing_trial import ledger
+
+                            require(
+                                attachment["sheets"] == ledger(client, code, n),
+                                "历史记录或抽查明细错配",
+                            )
+                            rows = attachment["sheets"]["登记"]
+                            children = last["floating"][0]["drawing"]["children"]
+                            require(
+                                children[0]["children"][1]["kind"]
+                                == ["chevron", "diamond", "rightArrow"][n - 4],
+                                "嵌套图元错配",
+                            )
+                        else:
+                            rows = attachment["rows"]
                         require(
-                            last["attachments"][0]["rows"]
+                            rows
                             == [
                                 ["客户", "文种", "复核轮次"],
                                 [client, code, str(n - 3)],
@@ -415,7 +432,7 @@ def verify(work, client, n, dest):
                                     build([["其他版本"]])
                                 )
                             elif kind == "组合移位":
-                                query(group, ".//a:xfrm/a:off")[1].set("x", "12000")
+                                query(group, ".//a:xfrm/a:off")[-1].set("x", "12000")
                             else:
                                 query(textbox, ".//w:t")[0].text = "其他"
                             mutant.save(bad)
