@@ -277,6 +277,35 @@ def review_entries(source, mapped):
     return {"missing": sorted(entries), "gaps": gaps}
 
 
+def review_branches(rows, documents, reverse, facts):
+    """Check reviewed paragraph bindings, not equivalence or completeness of prose."""
+    require(isinstance(rows, list) and rows, "branches 应为非空清单")
+    fields = {"id", "fact", "book", "block", "paragraph"}
+    seen, results = set(), []
+    for i, row in enumerate(rows, 1):
+        require(
+            isinstance(row, dict) and set(row) == fields
+            and all(isinstance(s, str) and s.strip() for s in row.values()),
+            f"业务分支第 {i} 项字段不完整",
+        )
+        uid, code, key = row["fact"], row["book"], row["block"]
+        identity = (row["id"], code, key)
+        require(identity not in seen, "重复业务分支 " + "/".join(identity))
+        seen.add(identity)
+        issues = []
+        if facts.get(uid, {}).get("value") != row["paragraph"]:
+            issues.append("分支事实与约定段落不符")
+        if key not in reverse.get(uid, {}).get(code, []):
+            issues.append("本章未引用分支事实")
+        section = documents.get(code, {}).get(key)
+        if section is None:
+            issues.append("未找到目标册或章节")
+        elif row["paragraph"] not in section:
+            issues.append("缺少对应正文段落")
+        results.append({**row, "issues": issues})
+    return results
+
+
 def audit(src, folder):
     from discovery import discover
     from reading import collect
@@ -287,7 +316,7 @@ def audit(src, folder):
     db = library(folder / "db.yaml")
     case = read(folder / "case.yaml")
     codes = bundle["books"]
-    issues, index, reverse = [], [], {}
+    issues, index, reverse, documents = [], [], {}, {}
     word = folder / "word"
     expected = {k + ext for k in codes for ext in (".docx", ".pdf")}
     require(
@@ -306,7 +335,10 @@ def audit(src, folder):
         )
         report = verify(code, folder / "db.yaml", planfile, doc, pdf, sources=src)
         order = outline(code, plan)
-        sections, comments = view(doc, [k for _, k, _, _ in order], captions=True)
+        sections, comments = view(
+            doc, [k for _, k, _, _ in order], captions=True,
+            body_paragraphs=documents.setdefault(code, {}) if "branches" in case else None,
+        )
         errors = report["issues"]
         compare_body(code, plan, db, PACK, sections, errors, errors)
         errors.extend(native_layout(doc, pdf, order))
@@ -330,6 +362,12 @@ def audit(src, folder):
                 )
         issues.extend(code + " " + s for s in errors)
         save(folder / (code + ".audit.json"), report)
+    branch_report = None
+    if "branches" in case:
+        branch_report = review_branches(case["branches"], documents, reverse, db["facts"])
+        for row in branch_report:
+            for reason in row["issues"]:
+                issues.append("{id} {book}/{block} {fact} ".format(**row) + reason)
     for uid, required in case.get("coverage", {}).items():
         missing = set(required) - reverse.get(uid, {}).keys()
         if missing:
@@ -354,6 +392,8 @@ def audit(src, folder):
         "reverse": reverse,
         "hashes": fingerprints(folder),
     }
+    if branch_report is not None:
+        record["branches"] = branch_report
     save(folder / "audit.json", record)
     require(not issues, "请按 audit.json 整改后另建批次 " + str(issues[:5]))
     return {

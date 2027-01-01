@@ -133,7 +133,8 @@ def matching_layout(before, after):
 
 
 def view(
-    path, keys, *, simple_tables=False, captions=False, layouts=None, table_keys=None
+    path, keys, *, simple_tables=False, captions=False, layouts=None, table_keys=None,
+    body_paragraphs=None,
 ):
     """Extract plain paragraphs by bookmark. Unknown regions are never overwritten."""
     doc = Document(path)
@@ -160,6 +161,8 @@ def view(
                     raise ValueError("正文定位不唯一")
                 current = marks[0]
                 sections[current] = [p.text, []]
+                if body_paragraphs is not None:
+                    body_paragraphs[current] = []
             elif current:
                 if simple_tables and node.xpath(".//m:oMath|.//w:pict"):
                     sections[current][1].append(None)
@@ -182,6 +185,8 @@ def view(
                     sections[current][1].append(None)
                 elif p.text:
                     sections[current][1].append(p.text)
+                    if body_paragraphs is not None and p.style.name == "SD Body":
+                        body_paragraphs[current].append(p.text)
         elif current and node.tag == qn("w:tbl"):
             if simple_tables and node.xpath(
                 ".//w:vMerge|.//w:gridSpan|.//w:tbl|.//w:drawing|.//w:object|.//w:fldChar|.//w:sdt|.//w:hyperlink|.//w:tc[w:p[2]]|.//m:oMath|.//w:pict"

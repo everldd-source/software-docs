@@ -34,6 +34,17 @@ coverage:
 
 先从受控原始版本逐入口取证，保存 JSON 数组，每项含唯一 id、name、sources（相对路径:行号的非空数组），独立保管文件 SHA-256。再读旧稿，逐项保留原字段，追加 old（旧稿文件:行号数组，缺失时给最近章节）、status（已述、部分、缺失、待核或排除）、note（对应依据、缺口或排除审查理由；排除可令 old 为空数组）。运行 `python -B suite.py entries source.json coverage.json gaps.json --expected 已留存摘要`。报告中 missing 是整项没有映射，gaps 是已映射但有缺口。存在任一项时返回非零，先核对报告再整改。单独复查文件行号、证据内容和排除授权；脚本验证结构和集合，不会自动发现原清单之外的功能。
 
+### 按册回读关键分支
+
+完整应用核查时，先独立盘点各入口的权限、正常、拒绝、回退与副作用，逐项记录来源和范围，保留原清单。按审定分配在 case.yaml 增加 `branches`，每个分支、册、章节一行，例：
+
+```yaml
+branches:
+  - {id: B1, fact: R1, book: SUM, block: '5.ops.3.delete', paragraph: '记录仍被引用时，系统拒绝删除。'}
+```
+
+用稳定章节键和已确认的分支事实，paragraph 须与该事实的 value 逐字相同，且作为默认版式 SD Body 的独立段落出现。各册措辞不同时分别登记带来源的确认表述，勿将源码摘录直接当成需求。`suite.py audit` 在 Word 回读后同时核对该章事实引用及整段原文，差异进入 audit.json 的 branches 和 issues。改写后先核对含义再更新约定，不从待审稿反填预期。表格、图注和复杂对象另核。旧批次未配置时不执行此项，不能据此认定分支覆盖；清单完整性、语义及实测仍需独立复核。
+
 coverage 按实际需求分配要求出现的文种，未列项不会自动补齐。可用 additional 追加以编号为键的已核实条目。字段包括 name、group、kind、status、value、source 和 depends。depends 必须列已确认的其他编号。需求 kind 为 requirement，另列 parent 和 method。实测 kind 为 result，source 使用 input 内结果文件的相对路径，evidence 为其 SHA-256。其他说明用 context。不得把计划或源码推断写作实测。每版重新核实结果。
 
 ```text

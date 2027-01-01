@@ -43,6 +43,45 @@ class EntryReview(unittest.TestCase):
             review_entries([row, row], [item])
 
 
+class BranchReview(unittest.TestCase):
+    def test_wrong_fact_in_same_section(self):
+        from suite import review_branches
+
+        row = dict(id="B1", fact="F2", book="SUM", block="5.a", paragraph="拒绝删除。")
+        docs = {"SUM": {"5.a": ["拒绝删除。", "允许查询。"]}}
+        links = {key: {"SUM": ["5.a"]} for key in ("F1", "F2")}
+        facts = {"F1": {"value": "拒绝删除。"}, "F2": {"value": "允许查询。"}}
+        self.assertIn("分支事实与约定段落不符", review_branches([row], docs, links, facts)[0]["issues"])
+
+    def test_reference_and_wrong_section_do_not_prove_failure_branch(self):
+        from suite import review_branches
+
+        row = dict(id="B1", fact="F1", book="SUM", block="5.a", paragraph="已引用时拒绝删除。")
+        sections = {"5.a": ["允许删除。"], "5.b": [row["paragraph"]]}
+        review = review_branches(
+            [row], {"SUM": sections}, {"F1": {"SUM": ["5.a"]}},
+            {"F1": {"value": row["paragraph"]}},
+        )
+        self.assertEqual(review[0]["issues"], ["缺少对应正文段落"])
+
+
+    def test_scope_and_exact_paragraph(self):
+        from suite import review_branches
+
+        row = dict(id="B1", fact="F1", book="SUM", block="5.a", paragraph="拒绝删除。")
+        docs = {"SUM": {"5.a": ["不拒绝删除。"]}}
+        links = {"F1": {"SUM": ["5.a"]}}
+        facts = {"F1": {"value": row["paragraph"]}}
+        self.assertTrue(review_branches([row], docs, links, facts)[0]["issues"])
+        docs["SUM"]["5.a"] = ["拒绝删除。"]
+        self.assertEqual(review_branches([row], docs, links, facts)[0]["issues"], [])
+        self.assertTrue(review_branches([row], docs, {}, facts)[0]["issues"])
+        self.assertTrue(review_branches([row], {}, links, facts)[0]["issues"])
+        for invalid in ([], None, [row, row], [dict(row, paragraph=" ")]):
+            with self.assertRaises(ValueError):
+                review_branches(invalid, docs, links, facts)
+
+
 class Suite(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory(dir=root / "build/tests")
