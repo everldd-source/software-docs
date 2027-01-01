@@ -147,8 +147,10 @@ def native_layout(path, pdf, order):
         for page in d:
             w, h = page.rect.width, page.rect.height
             num = page.get_text(clip=(0, h - 67, w, h)).strip()
+            text = page.get_text(clip=(0, 65, w, h - 67))
+            if re.fullmatch("[ivxlcdm]+", num) and not text.strip():
+                errors.append(f"前置页仅有页眉页脚 {num}")
             if num.isdecimal():
-                text = page.get_text(clip=(0, 65, w, h - 67))
                 if int(num) != len(pages) + 1 or not text.strip():
                     errors.append(f"正文页异常 {num}")
                 pages[num] = re.sub(r"\s+", "", text)

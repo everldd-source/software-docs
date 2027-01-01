@@ -273,8 +273,12 @@ def front(doc, meta):
     )
     p = doc.add_paragraph("目　录", "SD Front")
     p.paragraph_format.page_break_before = True
+    p.paragraph_format.line_spacing = 1.0
+    p.paragraph_format.space_before = Pt(0)
     field(doc.add_paragraph(), r'TOC \o "1-9" \h \z \u')
     sec = doc.add_section(WD_SECTION.NEW_PAGE)
+    # Avoid reserving a full body line for the empty section break after the TOC.
+    doc.paragraphs[-1].paragraph_format.line_spacing = Pt(1)
     sec.different_first_page_header_footer = False
     pages(sec, "decimal", 1)
 
