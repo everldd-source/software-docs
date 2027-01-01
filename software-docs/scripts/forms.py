@@ -368,8 +368,11 @@ def import_form(dbfile, form, apply=False):
         journal[k] = {"seen": prev.get("seen", []) + [sig], "after": digest(row)}
     if apply and actions:
         write(dbfile, db, replace=True)
+    from intake import unresolved
+
     return {
         "written": len(actions) if apply else 0,
+        "unresolved_after_changes": unresolved(db),
         "changes": actions,
         "pending": problems,
         "notes": notes,

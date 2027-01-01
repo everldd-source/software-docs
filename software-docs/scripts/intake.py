@@ -28,9 +28,15 @@ def unresolved(db):
 
 
 def analyze(root, selection):
-    names = selection["files"]
-    require(isinstance(names, dict) and names, "files 须为非空文件与符号映射")
+    names = selection.get("files")
+    require(isinstance(names, dict), "files 须显式提供文件与符号映射")
     docs = selection.get("extracts", {})
+    require(isinstance(docs, dict), "extracts 须为摘录映射")
+    if not names:
+        require(
+            docs and all(isinstance(v, dict) and "kind" in v for v in docs.values()),
+            "仅按行取证须逐条指定摘录及其 kind，不能推断需求",
+        )
     paths = list(dict.fromkeys([*names, *(s["file"] for s in docs.values())]))
     records = inventory(root, paths)
     rows = {}
@@ -170,7 +176,12 @@ def prepare(root, selection, out, previous=None):
                         proposed={"reason": "本版未选取或已移除，请核实后决定"},
                     )
             elif (
-                prior.get("origin") == current["origin"]
+                (
+                    selection["files"]
+                    or "file" not in current["origin"]
+                    or db["version"] == old["version"]
+                )
+                and prior.get("origin") == current["origin"]
                 and prior["name"] == current["name"]
                 and prior["scope"] == current["scope"]
                 and prior.get("kind") == current["kind"]

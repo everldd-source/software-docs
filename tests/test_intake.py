@@ -31,6 +31,32 @@ class Intake(unittest.TestCase):
             "extracts": {"REQ": {"file": "brief.txt", "lines": [1, 1], "name": "数量"}},
         }
 
+    def test_text_only_requires_explicit_classification_and_reconfirmation(self):
+        from check import check_snapshot
+        from forms import import_form
+
+        for files in (None, [], {}):
+            with self.assertRaises(ValueError):
+                prepare(self.src, dict(self.spec, files=files), self.d / "bad")
+        self.spec["files"] = {}
+        self.spec["extracts"]["REQ"]["kind"] = "context"
+        first = self.d / "first"
+        prepare(self.src, self.spec, first)
+        path = first / "facts.yaml"
+        report = import_form(path, first / "项目信息确认表.docx")
+        self.assertFalse(report["pending"])
+        self.assertEqual(report["unresolved_after_changes"], ["REQ"])
+        db = library(path)
+        db["facts"]["REQ"]["status"] = "已确认"
+        write(path, db, replace=True)
+        new = self.d / "new"
+        prepare(self.src, dict(self.spec, version="2"), new, path)
+        selected = library(new / "facts.yaml")
+        self.assertTrue(selected["facts"]["REQ"]["conflict"])
+        self.assertFalse(check_snapshot(selected, self.src))
+        self.req.write_text("changed", encoding="utf8")
+        self.assertTrue(check_snapshot(selected, self.src))
+
     def test_word_inherited_styles(self):
         from docx.oxml.ns import qn
         from word import blank, sample_styles
