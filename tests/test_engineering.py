@@ -7,12 +7,82 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "software-docs/scripts"))
 from engineering import dictionary, files, restore, schema, seal, sha
 from forms import digest
 from suite import draft, save
+
+
+class RestoreDiagnostics(unittest.TestCase):
+    def rejected(self, expected, actual):
+        receipt = {"files": {}, "environment": expected}
+        with (
+            patch.object(Path, "exists", return_value=False),
+            patch("engineering.sha", return_value="stamp"),
+            patch("engineering.read", return_value=receipt),
+            patch("engineering.files", return_value={}),
+            patch("engineering.installation", return_value=actual),
+            patch("engineering.shutil.copytree") as copy,
+            self.assertRaisesRegex(ValueError, "请按清单恢复工具、依赖及模板版本") as error,
+        ):
+            restore(Path("archive"), Path("proof"), "stamp", Path("next"))
+        copy.assert_not_called()
+        return str(error.exception)
+
+    def test_missing_distribution_names_package(self):
+        from importlib.metadata import PackageNotFoundError
+        from engineering import installation
+
+        with patch("engineering.version", side_effect=PackageNotFoundError("missing")):
+            with self.assertRaisesRegex(ValueError, "缺少依赖 python-docx"):
+                installation()
+
+    def test_restore_explains_environment_drift_before_copy(self):
+        message = self.rejected(
+            {
+                "python": "3.11.2",
+                "dependencies": {"Pillow": "10.0", "lxml": "5.0"},
+                "skill": {"scripts/a.py": "private", "templates/a.docx": "old"},
+            },
+            {
+                "python": "3.12.0",
+                "dependencies": {"Pillow": "11.0", "lxml": "5.0"},
+                "skill": {"scripts/b.py": "private", "templates/a.docx": "new"},
+            },
+        )
+        for detail in (
+            "Python 期望 3.11.2，实际 3.12.0",
+            "Pillow 期望 10.0，实际 11.0",
+            "缺少 scripts/a.py",
+            "多余 scripts/b.py",
+            "内容变化 templates/a.docx",
+        ):
+            self.assertEqual(message.count(detail), 1, message)
+        self.assertNotRegex(message, "private|old|new|lxml")
+
+    def test_restore_bounds_each_group_and_hides_unsafe_values(self):
+        message = self.rejected(
+            {
+                "dependencies": {"Pillow": "10.0", "bad": "C:/private"},
+                "skill": {"/private": "secret", "templates/a.docx": "secret"},
+            },
+            {
+                "dependencies": {"lxml": "5.0"},
+                "skill": {
+                    **{f"scripts/{i:02}.py": "secret" for i in range(50)},
+                    "templates/b.docx": "secret",
+                },
+            },
+        )
+        self.assertIn("Pillow 期望 10.0，实际 缺少", message)
+        self.assertIn("lxml 期望 缺少，实际 5.0", message)
+        self.assertIn("模板缺少 templates/a.docx", message)
+        self.assertIn("模板多余 templates/b.docx", message)
+        self.assertNotRegex(message, "private|secret|scripts/49")
+        self.assertIn("另有 45 项", message)
 
 
 class Engineering(unittest.TestCase):

@@ -3,12 +3,13 @@
 import argparse
 import csv
 import json
+import re
 import shutil
 import sqlite3
 import stat
 import sys
 from contextlib import closing
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
@@ -159,12 +160,15 @@ def installation():
         *home.glob("references/*"),
         *home.glob("templates/*"),
     ]
+    dependencies = {}
+    for name in ("python-docx", "PyYAML", "PyMuPDF", "Pillow", "xlwt", "lxml"):
+        try:
+            dependencies[name] = version(name)
+        except PackageNotFoundError as exc:
+            raise ValueError(f"缺少依赖 {name} 或其版本信息，请检查安装环境") from exc
     return {
         "python": sys.version.split()[0],
-        "dependencies": {
-            k: version(k)
-            for k in ("python-docx", "PyYAML", "PyMuPDF", "Pillow", "xlwt", "lxml")
-        },
+        "dependencies": dependencies,
         "skill": {
             p.relative_to(home).as_posix(): sha(p)
             for p in sorted(tracked)
@@ -298,6 +302,53 @@ def seal(folder, receipt):
     }
 
 
+def environment_error(expected, actual):
+    details = ["请按清单恢复工具、依赖及模板版本"]
+    if not isinstance(expected, dict):
+        return details[0]
+
+    def show(value):
+        if value is None:
+            return "缺少"
+        if isinstance(value, str) and re.fullmatch(r"[0-9][\w.!+-]{0,63}", value):
+            return value
+        return "版本异常"
+
+    def compare(label, before, now):
+        if before != now:
+            details.append(f"{label} 期望 {show(before)}，实际 {show(now)}")
+
+    compare("Python", expected.get("python"), actual.get("python"))
+    before, now = expected.get("dependencies", {}), actual.get("dependencies", {})
+    if isinstance(before, dict):
+        for name in sorted(k for k in before.keys() | now.keys() if isinstance(k, str)):
+            label = name if re.fullmatch(r"[\w.-]{1,80}", name) else "未知依赖"
+            compare(label, before.get(name), now.get(name))
+
+    before, now = expected.get("skill", {}), actual.get("skill", {})
+    if isinstance(before, dict):
+        groups = {}
+        for name in sorted(k for k in before.keys() | now.keys() if isinstance(k, str)):
+            if name not in now:
+                change = "缺少"
+            elif name not in before:
+                change = "多余"
+            elif before[name] != now[name]:
+                change = "内容变化"
+            else:
+                continue
+            label = "模板" if name.startswith("templates/") else "工具"
+            if not re.fullmatch(r"(?:scripts/|templates/|references/)?[\w. ()-]{1,160}", name):
+                name = "[路径已隐藏]"
+            groups.setdefault(label + change, []).append(name)
+        for label, names in groups.items():
+            summary = "、".join(names[:5])
+            if len(names) > 5:
+                summary += f"（另有 {len(names) - 5} 项）"
+            details.append(f"{label} {summary}")
+    return "；".join(details)
+
+
 def restore(folder, receipt, expected, dest):
     require(
         not dest.exists() and not dest.resolve().is_relative_to(folder.resolve()),
@@ -306,7 +357,9 @@ def restore(folder, receipt, expected, dest):
     require(sha(receipt) == expected, "外部核验摘要不符")
     data = read(receipt)
     require(files(folder) == data["files"], "项目档案有增删改")
-    require(installation() == data["environment"], "请按清单恢复工具、依赖及模板版本")
+    actual = installation()
+    if actual != data["environment"]:
+        raise ValueError(environment_error(data["environment"], actual))
     shutil.copytree(folder, dest, symlinks=True)
     require(
         files(dest) == data["files"] and verify_issue(dest) == data["identity"],
