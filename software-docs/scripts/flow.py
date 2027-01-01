@@ -23,6 +23,7 @@ from forms import (
     write,
     xml_parts,
 )
+from lxml import etree
 from objects import fingerprint, styles
 from rules import (
     ID_COLUMNS,
@@ -53,6 +54,9 @@ def create(path, data):
 def plain_layout(doc, table, names=None):
     """Compare the grid and formatting independently of Word's text run splits."""
     node = deepcopy(table)
+    # Word caches the last automatic page boundary inside a run.
+    for marker in node.xpath(".//w:r/w:lastRenderedPageBreak"):
+        marker.getparent().remove(marker)
     width = len(node.xpath("./w:tblGrid/w:gridCol"))
     if not width or any(
         len(row.xpath("./w:tc")) != width for row in node.xpath("./w:tr")
@@ -196,6 +200,82 @@ def view(
     return sections, notes
 
 
+def unchanged_category_table(block, values):
+    """Recognize a single unchanged grid. Repeated labels are never row keys."""
+    lines = block.splitlines()[1:]
+    places = [i for i, s in enumerate(lines) if s.startswith("|") and s.endswith("|")]
+    if len(places) < 3 or places != list(range(places[0], places[-1] + 1)):
+        return False
+    start, end = places[0], places[-1] + 1
+    grid = []
+    for i, line in enumerate(lines[start:end]):
+        row = [v.strip() for v in line[1:-1].split("|")]
+        if re.fullmatch(r"[| :\-]+", line):
+            if (
+                i != 1
+                or len(row) != len(grid[0])
+                or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in row)
+            ):
+                return False
+            continue
+        grid.append(row)
+    if len(grid) < 3:
+        return False
+    header = grid[0]
+    labels = [row[0] for row in grid[1:]]
+    return (
+        len(header) > 1
+        and all(header)
+        and len(set(header)) == len(header)
+        and header[0] not in ID_COLUMNS
+        and all(len(row) == len(header) for row in grid)
+        and all(labels)
+        and len(set(labels)) < len(labels)
+        and values
+        == [s for s in lines[:start] if s.strip()]
+        + [grid]
+        + [s for s in lines[end:] if s.strip()]
+    )
+
+
+def surrounding_format(doc, keys, key):
+    """Compare visible runs and formatting even when Word rewrites caption fields."""
+    marks = {"SD" + digest(k)[:28]: k for k in keys}
+    current = None
+    result = []
+    for node in doc._element.body:
+        if node.tag != qn("w:p"):
+            if current == key:
+                if node.tag not in (qn("w:tbl"), qn("w:sectPr")):
+                    return None
+                result.append(node.tag)
+            continue
+        for mark in node.xpath("./w:bookmarkStart/@w:name"):
+            if mark in marks:
+                current = marks[mark]
+        if current != key:
+            continue
+        props = [
+            etree.tostring(n, method="c14n", exclusive=True)
+            for n in node.xpath("./w:pPr")
+        ]
+        runs = [
+            (
+                [
+                    etree.tostring(n, method="c14n", exclusive=True)
+                    for n in r.xpath("./w:t|./w:br|./w:cr|./w:tab")
+                ],
+                [
+                    etree.tostring(n, method="c14n", exclusive=True)
+                    for n in r.xpath("./w:rPr")
+                ],
+            )
+            for r in node.xpath(".//w:r[w:t or w:br or w:cr or w:tab]")
+        ]
+        result.append((props, runs, styles(doc, node)))
+    return result
+
+
 def recover_table(block, original, edited):
     parsed = keyed_table(block)
     if not parsed or len(original) != len(edited):
@@ -266,6 +346,7 @@ def recover(md, original, edited, out, *, table_keys=None):
         raise ValueError("标题定位变化，保留原稿，按对应关系人工复核")
     pending = []
     unresolved = []
+    originals = None
     for key, (title, values) in a.items():
         head, *body = source[key].splitlines()
         if table_keys and key in table_keys:
@@ -280,6 +361,20 @@ def recover(md, original, edited, out, *, table_keys=None):
             )
             continue
         if any(not isinstance(v, str) for v in values + b[key][1]):
+            if (
+                a[key] == b[key]
+                and head.endswith(" " + title)
+                and old_layout.get(key) is not None
+                and old_layout[key] == new_layout.get(key)
+                and unchanged_category_table(source[key], values)
+            ):
+                if originals is None:
+                    originals = Document(original), Document(edited)
+                before, after = (
+                    surrounding_format(doc, source, key) for doc in originals
+                )
+                if before and before == after:
+                    continue
             update = (
                 recover_table(source[key], values, b[key][1])
                 if title == b[key][0]

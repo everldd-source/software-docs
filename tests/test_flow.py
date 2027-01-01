@@ -159,6 +159,96 @@ class RoundTrip(unittest.TestCase):
         self.assertIn(original["3.2.query"], recovered)
         self.assertIn("5", report["review_original_objects"])
 
+    def test_repeated_labels_are_only_safe_without_changes(self):
+        from docx.enum.text import WD_BREAK
+        from docx.oxml import OxmlElement
+        from suite import reconcile
+
+        md = self.path / "category.md"
+        old = "<!-- block:1 -->\n# 1 判据\n\n核查\n|类别|说明|\n|值|甲|\n|值|乙|\n"
+        md.write_text(old, encoding="utf8")
+        source = self.path / "issued.docx"
+        generate(md, META, source)
+        for change in (
+            "cache",
+            "break",
+            "format",
+            "strike",
+            "swap",
+            "move",
+            "edit",
+            "merge",
+            "field",
+            "duplicate_id",
+        ):
+            with self.subTest(change=change):
+                doc = Document(source)
+                t = doc.tables[-1]
+                r = t.cell(1, 1).paragraphs[0].runs[0]
+                r._r.append(OxmlElement("w:lastRenderedPageBreak"))
+                if change == "break":
+                    r.add_break(WD_BREAK.PAGE)
+                elif change == "format":
+                    r.italic = True
+                elif change == "strike":
+                    note = next(p for p in doc.paragraphs if p.text == "核查")
+                    note.runs[0].font.strike = True
+                elif change == "swap":
+                    t.rows[1]._tr.addprevious(t.rows[2]._tr)
+                elif change == "move":
+                    t._tbl.addnext(
+                        next(p._p for p in doc.paragraphs if p.text == "核查")
+                    )
+                elif change == "edit":
+                    r.text = "丙"
+                elif change == "merge":
+                    t.cell(1, 0).merge(t.cell(2, 0))
+                elif change == "field":
+                    r._r.append(OxmlElement("w:fldChar"))
+                elif change == "duplicate_id":
+                    md.write_text(old.replace("类别", "编号"), encoding="utf8")
+                    t.cell(0, 0).text = "编号"
+                    doc.save(source)
+                doc.save(self.edit)
+                out = self.path / (change + ".md")
+                review = recover(md, source, self.edit, out)
+                if change == "cache":
+                    self.assertFalse(review["review_original_objects"])
+                    returned = out.read_text("utf8")
+                    self.assertEqual(reconcile(old, old, returned, old, {})[1], {})
+                    result = reconcile(old, old, returned, old.replace("乙", "丙"), {})
+                    self.assertTrue(result[1]["1"]["pending"])
+                else:
+                    self.assertIn("1", review["review_original_objects"])
+
+    def test_manual_break_moved_across_table(self):
+        md = self.path / "page.md"
+        md.write_text("<!-- block:1 -->\n# 1 测试\n\n|类别|值|\n|组|甲|\n|组|乙|\n", encoding="utf8")
+        source = self.path / "page.docx"
+        generate(md, META, source)
+        doc = Document(source)
+        page = doc.add_page_break()
+        doc.save(source)
+        doc.tables[-1]._tbl.addprevious(page._p)
+        doc.save(self.edit)
+        result = recover(md, source, self.edit, self.path / "moved.md")
+        self.assertIn("1", result["review_original_objects"])
+
+    def test_separator_is_not_a_silent_row(self):
+        from flow import unchanged_category_table
+
+        grid = [["类别", "说明"], ["值", "甲"], ["值", "乙"]]
+        sample = "# 1 正文\n\n|类别|说明|\n{}|值|甲|\n{}|值|乙|"
+        def check(first, second):
+            return unchanged_category_table(sample.format(first, second), [grid])
+
+        self.assertTrue(check("|---|:---:|\n", ""))
+        self.assertFalse(check("", "|-|-|\n"))
+        self.assertFalse(check("", "|---|---|\n"))
+        self.assertFalse(check("|---|\n", ""))
+        self.assertFalse(check("|---|---|\n|---|---|\n", ""))
+        self.assertFalse(check("", "\n"))
+
     def test_all_document_types(self):
         pack = read(PACK)["documents"]
         self.assertEqual(
