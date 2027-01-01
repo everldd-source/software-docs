@@ -270,9 +270,10 @@ def import_form(dbfile, form, apply=False):
                     s.xpath("ancestor::w:tr[1]/w:tc[1]//w:t/text()", namespaces=NS)
                 )
             data = s.find("w:sdtContent", NS)
+            separators = {qn("w:br"): "\n", qn("w:tab"): "\t"}
             fields[key] = "".join(
-                (e.text or "") if e.tag == qn("w:t") else "\n"
-                for e in data.xpath(".//w:t|.//w:br", namespaces=NS)
+                separators.get(e.tag, e.text or "")
+                for e in data.xpath(".//w:t|.//w:br|.//w:tab", namespaces=NS)
             ).strip()
     allowed = {"all", "new"} | {"g:" + n for n in base["groups"].values()}
     allowed.update(t + k for k in base["fields"] for t in ("v:", "n:", "s:"))

@@ -259,19 +259,21 @@ def surrounding_format(doc, keys, key):
             etree.tostring(n, method="c14n", exclusive=True)
             for n in node.xpath("./w:pPr")
         ]
-        runs = [
-            (
-                [
-                    etree.tostring(n, method="c14n", exclusive=True)
-                    for n in r.xpath("./w:t|./w:br|./w:cr|./w:tab")
-                ],
-                [
-                    etree.tostring(n, method="c14n", exclusive=True)
-                    for n in r.xpath("./w:rPr")
-                ],
-            )
-            for r in node.xpath(".//w:r[w:t or w:br or w:cr or w:tab]")
-        ]
+        runs = []
+        for run in node.xpath(".//w:r"):
+            fmt = [
+                etree.tostring(n, method="c14n", exclusive=True)
+                for n in run.xpath("./w:rPr")
+            ]
+            for part in run.xpath("./w:t|./w:br|./w:cr|./w:tab|./w:sym"):
+                if part.tag == qn("w:t"):
+                    value = part.text or ""
+                    if runs and runs[-1][0] == fmt and isinstance(runs[-1][1], str):
+                        runs[-1][1] += value
+                        continue
+                else:
+                    value = etree.tostring(part, method="c14n", exclusive=True)
+                runs.append([fmt, value])
         result.append((props, runs, styles(doc, node)))
     return result
 

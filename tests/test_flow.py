@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from docx import Document
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,18 @@ class RoundTrip(unittest.TestCase):
             import_form(self.db, self.path / "renamed.docx", True)["written"], 0
         )
         self.assertEqual(read(self.db)["facts"]["REQ-002"]["value"], "新值")
+
+    def test_form_keeps_source_indentation(self):
+        db = read(self.db)
+        value = "if (ok) {\n\treturn true;\n}"
+        db["facts"]["REQ-002"]["value"] = value
+        write(self.db, db, replace=True)
+        export_form(self.db, self.edit, "代码片段")
+        reply = self.path / "confirmed.docx"
+        edit_form(self.edit, reply, {"s:REQ-002": RECONFIRM})
+        result = import_form(self.db, reply, True)
+        self.assertEqual(result["written"], 1)
+        self.assertEqual(read(self.db)["facts"]["REQ-002"]["value"], value)
 
     def test_cross_customer(self):
         db = read(self.db)
@@ -233,6 +246,34 @@ class RoundTrip(unittest.TestCase):
         doc.save(self.edit)
         result = recover(md, source, self.edit, self.path / "moved.md")
         self.assertIn("1", result["review_original_objects"])
+
+    def test_word_joins_space_to_following_word(self):
+        md = self.path / "spaced.md"
+        md.write_text("<!-- block:1 -->\n# 1 测试\n\n主键 uuid\n|类别|值|\n|组|甲|\n|组|乙|\n", encoding="utf8")
+        source = self.path / "spaced.docx"
+        generate(md, META, source)
+        doc = Document(source)
+        p = next(p for p in doc.paragraphs if p.text == "主键 uuid")
+        p.text = "主键"
+        p.add_run(" ")
+        p.add_run("uuid")
+        doc.save(source)
+        p.text = "主键 uuid"
+        doc.save(self.edit)
+        a = recover(md, source, self.edit, self.path / "joined.md")
+        self.assertFalse(a["review_original_objects"])
+        p.runs[0].font.strike = True
+        doc.save(self.edit)
+        b = recover(md, source, self.edit, self.path / "strike.md")
+        self.assertEqual(b["review_original_objects"], ["1"])
+        p.text = "主键 uuid"
+        symbol = OxmlElement("w:sym")
+        symbol.set(qn("w:font"), "Wingdings")
+        symbol.set(qn("w:char"), "F0FC")
+        p.runs[0]._r.append(symbol)
+        doc.save(self.edit)
+        c = recover(md, source, self.edit, self.path / "symbol.md")
+        self.assertEqual(c["review_original_objects"], ["1"])
 
     def test_separator_is_not_a_silent_row(self):
         from flow import unchanged_category_table
