@@ -110,6 +110,14 @@ def control(p, key, text, choices=None, locked=False):
     p._p.append(s)
 
 
+def form_text(node):
+    separators = {qn("w:br"): "\n", qn("w:tab"): "\t"}
+    return "".join(
+        separators.get(e.tag, e.text or "")
+        for e in node.xpath(".//w:t|.//w:br|.//w:r/w:tab", namespaces=NS)
+    )
+
+
 def proposal_label(row):
     proposed = row.get("proposed")
     if not proposed:
@@ -266,15 +274,10 @@ def import_form(dbfile, form, apply=False):
             if key in fields:
                 raise ValueError("标识重复 " + key)
             if key.startswith("s:"):
-                labels[key[2:]] = "".join(
-                    s.xpath("ancestor::w:tr[1]/w:tc[1]//w:t/text()", namespaces=NS)
-                )
+                cells = s.xpath("ancestor::w:tr[1]/w:tc[1]", namespaces=NS)
+                labels[key[2:]] = form_text(cells[0]) if cells else ""
             data = s.find("w:sdtContent", NS)
-            separators = {qn("w:br"): "\n", qn("w:tab"): "\t"}
-            fields[key] = "".join(
-                separators.get(e.tag, e.text or "")
-                for e in data.xpath(".//w:t|.//w:br|.//w:tab", namespaces=NS)
-            ).strip()
+            fields[key] = form_text(data).strip()
     allowed = {"all", "new"} | {"g:" + n for n in base["groups"].values()}
     allowed.update(t + k for k in base["fields"] for t in ("v:", "n:", "s:"))
     if set(fields) - allowed:
@@ -318,13 +321,13 @@ def import_form(dbfile, form, apply=False):
             problems.append([k, "基线或版本已变化"])
             continue
         if status == ACCEPT_SOURCE:
-            expected = old["name"] + k + old["source"] + proposal_label(old)
+            expected = "\n".join((old["name"], k, old["source"])) + proposal_label(old)
             if (
                 edited
                 or not can_accept(old)
                 or row != old
                 or row["scope"] != db["client"]
-                or labels.get(k) != expected.replace("\n", "").replace("\r", "")
+                or labels.get(k) != expected
             ):
                 problems.append([k, "新版依据不可直接采用，请核对原件并重新取证"])
                 continue

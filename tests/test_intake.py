@@ -144,14 +144,14 @@ class Intake(unittest.TestCase):
         db = library(path)
         db["facts"]["REQ"].update(value="人工限定数量", status="已确认")
         write(path, db, replace=True)
-        self.req.write_text("require two", encoding="utf8")
+        self.req.write_text("require\ttwo", encoding="utf8")
         self.f.write_text("LIMIT=2\ndef run():return 2")
         self.spec.update(version="2")
         prepare(self.src, self.spec, self.d / "next", path)
         rows = library(self.d / "next/facts.yaml")["facts"]
         self.assertEqual(rows.keys(), db["facts"].keys())
         self.assertEqual(rows["REQ"]["value"], "人工限定数量")
-        self.assertEqual(rows["REQ"]["proposed"]["value"], "require two")
+        self.assertEqual(rows["REQ"]["proposed"]["value"], "require\ttwo")
         self.assertTrue(all(x["conflict"] for x in rows.values()))
         from docx import Document
         from docx.oxml.ns import qn
@@ -161,15 +161,21 @@ class Intake(unittest.TestCase):
         s = doc._element.xpath("//w:sdt[w:sdtPr/w:tag[@w:val='s:REQ']]")[0]
         next(s.find(qn("w:sdtContent")).iter(qn("w:t"))).text = ACCEPT_SOURCE
         doc.save(self.d / "yes.docx")
-        next(
-            t for t in doc._element.iter(qn("w:t")) if t.text == "require two"
-        ).text = "tamper"
+        cell = doc._element.xpath("//w:tr[.//w:tag[@w:val='s:REQ']]/w:tc[1]")[0]
+        tab = cell.xpath(".//w:r/w:tab")[0]
+        parent = tab.getparent()
+        index = parent.index(tab)
+        parent.remove(tab)
+        doc.save(self.d / "no-tab.docx")
+        parent.insert(index, tab)
+        next(t for t in cell.iter(qn("w:t")) if t.text == "two").text = "tamper"
         doc.save(self.d / "no.docx")
         updated = self.d / "next/facts.yaml"
+        self.assertEqual(import_form(updated, self.d / "no-tab.docx", True)["written"], 0)
         self.assertEqual(import_form(updated, self.d / "no.docx", True)["written"], 0)
         self.assertEqual(import_form(updated, self.d / "yes.docx", True)["written"], 1)
         self.assertEqual(import_form(updated, self.d / "yes.docx", True)["written"], 0)
-        self.assertEqual(library(updated)["facts"]["REQ"]["value"], "require two")
+        self.assertEqual(library(updated)["facts"]["REQ"]["value"], "require\ttwo")
         self.spec["client"] = "other"
         with self.assertRaisesRegex(ValueError, "归属"):
             prepare(self.src, self.spec, self.d / "third", path)
