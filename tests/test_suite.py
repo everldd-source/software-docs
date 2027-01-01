@@ -18,6 +18,31 @@ def chapter(body):
     return "<!-- block:1 -->\n# 1 内容\n\n" + body + "\n"
 
 
+class EntryReview(unittest.TestCase):
+    def test_independent_list_catches_whole_omission_and_source_swap(self):
+        from suite import review_entries
+
+        a = dict(id="A", name="查询", sources=["src/a.py:1"])
+        b = dict(id="B", name="取消", sources=["src/a.py:2"])
+        hit = dict(a, old=["SUM.md:2"], status="已述", note="操作与结果")
+        self.assertEqual(review_entries([a, b], [hit])["missing"], ["B"])
+        self.assertEqual(review_entries([a], [hit])["gaps"], [])
+        for bad in ([hit, hit], [dict(hit, sources=b["sources"])],
+                    [dict(hit, id="other")], [dict(hit, old=[])],
+                    [dict(hit, status="排除", note=" ")]):
+            with self.assertRaises(ValueError):
+                review_entries([a], bad)
+
+    def test_pending_is_not_coverage(self):
+        from suite import review_entries
+
+        row = dict(id="B", name="取消", sources=["app.py:2"])
+        item = dict(row, old=["SRS.md:1"], status="部分", note="只写成功")
+        self.assertEqual(review_entries([row], [item])["gaps"], [item])
+        with self.assertRaises(ValueError):
+            review_entries([row, row], [item])
+
+
 class Suite(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory(dir=root / "build/tests")

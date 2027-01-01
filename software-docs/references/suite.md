@@ -30,6 +30,10 @@ coverage:
   R1: [SRS, SUM]
 ```
 
+### 从独立清单反查整项遗漏
+
+先从受控原始版本逐入口取证，保存 JSON 数组，每项含唯一 id、name、sources（相对路径:行号的非空数组），独立保管文件 SHA-256。再读旧稿，逐项保留原字段，追加 old（旧稿文件:行号数组，缺失时给最近章节）、status（已述、部分、缺失、待核或排除）、note（对应依据、缺口或排除审查理由；排除可令 old 为空数组）。运行 `python -B suite.py entries source.json coverage.json gaps.json --expected 已留存摘要`。报告中 missing 是整项没有映射，gaps 是已映射但有缺口。存在任一项时返回非零，先核对报告再整改。单独复查文件行号、证据内容和排除授权；脚本验证结构和集合，不会自动发现原清单之外的功能。
+
 coverage 按实际需求分配要求出现的文种，未列项不会自动补齐。可用 additional 追加以编号为键的已核实条目。字段包括 name、group、kind、status、value、source 和 depends。depends 必须列已确认的其他编号。需求 kind 为 requirement，另列 parent 和 method。实测 kind 为 result，source 使用 input 内结果文件的相对路径，evidence 为其 SHA-256。其他说明用 context。不得把计划或源码推断写作实测。每版重新核实结果。
 
 ```text

@@ -236,6 +236,47 @@ def fingerprints(folder):
     }
 
 
+def review_entries(source, mapped):
+    """Reconcile an independent source inventory with a later manuscript review."""
+    def valid(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    def locations(values):
+        if not isinstance(values, list) or not values:
+            return False
+        for ref in values:
+            if not valid(ref):
+                return False
+            path, _, line = ref.rpartition(":")
+            if not valid(path) or not line.isdecimal() or int(line) < 1:
+                return False
+        return True
+
+    require(isinstance(source, list) and source and isinstance(mapped, list), "核对独立入口清单")
+    entries = {}
+    for row in source:
+        require(isinstance(row, dict) and valid(row.get("id")) and valid(row.get("name"))
+                and locations(row.get("sources")), "入口标识、名称或来源无效")
+        uid = row["id"]
+        require(uid not in entries, "入口重复 " + uid)
+        entries[uid] = row
+    gaps = []
+    for row in mapped:
+        require(isinstance(row, dict) and valid(row.get("id")), "核对映射编号")
+        uid = row["id"]
+        original = entries.pop(uid, None)
+        require(original is not None and all(row.get(k) == v for k, v in original.items()),
+                "入口未知、重复或来源变化 " + uid)
+        status = row.get("status")
+        require(status in ("已述", "部分", "缺失", "待核", "排除") and valid(row.get("note")),
+                "缺处置状态或依据 " + uid)
+        require(locations(row.get("old")) or (status == "排除" and row.get("old") == []),
+                "缺旧稿位置 " + uid)
+        if status in ("部分", "缺失", "待核"):
+            gaps.append(row)
+    return {"missing": sorted(entries), "gaps": gaps}
+
+
 def audit(src, folder):
     from discovery import discover
     from reading import collect
@@ -325,6 +366,11 @@ def audit(src, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    entries = commands.add_parser("entries", help="独立入口清单与旧稿映射反查")
+    entries.add_argument("source", type=Path)
+    entries.add_argument("mapped", type=Path)
+    entries.add_argument("output", type=Path)
+    entries.add_argument("--expected", required=True, help="独立保存的来源清单 SHA-256")
     for name, fields in [
         ("intake", "src selection dest"),
         ("build", "src folder dest"),
@@ -338,6 +384,16 @@ def main():
         if name == "build":
             cmd.add_argument("--returns", type=Path)
     args = parser.parse_args()
+    if args.action == "entries":
+        require(sha(args.source) == args.expected, "入口清单摘要不符")
+        mapped_hash = sha(args.mapped)
+        report = review_entries(read(args.source), read(args.mapped))
+        require(sha(args.source) == args.expected and sha(args.mapped) == mapped_hash,
+                "核查中输入发生变化")
+        save(args.output, dict(report, source=args.expected, mapped=mapped_hash))
+        counts = {k: len(v) for k, v in report.items()}
+        require(not any(counts.values()), "入口核查尚有缺口 " + str(counts))
+        return counts
     if args.action == "intake":
         picked = locate(args.src, read(args.selection))
         response = prepare(args.src, picked, args.dest, args.previous)
