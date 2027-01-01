@@ -243,10 +243,19 @@ def merge_table(old, human, fresh):
     return "\n".join(generated)
 
 
-def merge(old, human, fresh):
+def merge(old, human, fresh, *, issued=None, decision=None, details=None):
     """Human is cumulative. Preserve deletions across successive generations."""
     if "<!-- review-original:" in human:
         raise ValueError("回收稿仍含待核对象，核对原件并完成裁定后再合并")
+    import table_merge
+
+    keys = {}
+    if issued is not None or decision is not None:
+        if issued is None or not isinstance(decision, dict) or "keys" not in decision:
+            raise ValueError("结构合并须提供交付稿和核对记录")
+        keys = table_merge.approved((old, issued, human, fresh), decision)
+        human = table_merge.recovered(human, keys)
+        previous = blocks(issued)
     a, b, c = map(blocks, (old, human, fresh))
     result, conflicts = {}, []
     order = list(c)
@@ -254,13 +263,28 @@ def merge(old, human, fresh):
         if key not in c and (
             key not in a
             or b[key] != a[key]
+            or (keys and previous.get(key) != b[key])
             or natural_table_conflict(a[key], b[key], None)
         ):
             following = next((x for x in list(b)[i + 1 :] if x in order), None)
             order.insert(order.index(following) if following else len(order), key)
     for key in order:
         x, y, z = a.get(key), b.get(key), c.get(key)
-        if natural_table_conflict(x, y, z):
+        if key in keys:
+            try:
+                value = table_merge.combine((x, previous[key], y, z), keys[key])
+            except ValueError as exc:
+                conflicts.append(key)
+                if details is not None:
+                    details[key] = str(exc)
+                value = y
+        elif keys and previous.get(key) not in (x, y) and z not in (x, y):
+            # With previous edits, even a full return to x can be deliberate.
+            conflicts.append(key)
+            if details is not None:
+                details[key] = "交付后再次改稿且新版也更新了该章，请逐项核对"
+            value = y
+        elif natural_table_conflict(x, y, z):
             conflicts.append(key)
             value = y
         elif y == x or y == z:
@@ -298,7 +322,12 @@ def merge(old, human, fresh):
                 value = "\n".join(base)
         if value is not None:
             result[key] = value
-    return header(fresh) + "\n\n".join(
+    marker = (
+        "<!-- review-original:" + ",".join(conflicts) + " -->\n"
+        if keys and conflicts
+        else ""
+    )
+    return header(fresh) + marker + "\n\n".join(
         f"<!-- block:{k} -->\n{v}" for k, v in result.items()
     ) + "\n", conflicts
 

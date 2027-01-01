@@ -92,9 +92,11 @@ def shape(node):
     )
 
 
-def proposal(old, human, fresh):
+def proposal(old, human, fresh, *, issued=None):
     """Bind evidence and an optional one-to-one selection to immutable inputs."""
     paths = [Path(old), Path(human), Path(fresh)]
+    if issued is not None:
+        paths.append(Path(issued))
     inputs = [sha(p) for p in paths]
     candidates = []
     for path in paths:
@@ -130,7 +132,15 @@ def proposal(old, human, fresh):
             }
         )
     require(inputs == [sha(p) for p in paths], "取证期间稿件变化")
-    return {"inputs": inputs, "candidates": candidates, "approved": False, "pairs": []}
+    result = {
+        "inputs": inputs,
+        "candidates": candidates,
+        "approved": False,
+        "pairs": [],
+    }
+    if issued is not None:
+        result.update(reason="", resolutions=[])
+    return result
 
 
 def split_repeated(bodies, groups, pairs):
@@ -164,13 +174,11 @@ def split_repeated(bodies, groups, pairs):
             separators.append(gaps)
         spaced = any(any(v) for v in separators)
         if spaced:
-            require(
-                separators[0] == separators[1] == separators[2], "重复对象间隔不一致"
-            )
+            require(all(v == separators[0] for v in separators), "重复对象间隔不一致")
         shapes = [list(map(shape, seq)) for seq in seqs]
         if not spaced and all(len(set(row)) == len(row) for row in shapes):
             if shapes[0]:
-                require(shapes[0] == shapes[1] == shapes[2], "对象结构、顺序或数量变化")
+                require(all(v == shapes[0] for v in shapes), "对象结构、顺序或数量变化")
             if len(shapes[0]) > 1:
                 # Never split a compound interval by ordinal alone. A matching
                 # type elsewhere could be a displaced copy from that interval.
@@ -181,7 +189,7 @@ def split_repeated(bodies, groups, pairs):
                 changes[key] = list(zip(*indexes, strict=True))
             continue
         require(len(set(map(len, indexes))) == 1, "重复对象数量不符，需核实增删")
-        old, manual, new = indexes
+        old = indexes[0]
         rows = [row for row in pairs if row[0] - 1 in old]
         if rows:
             require(
@@ -199,18 +207,19 @@ def split_repeated(bodies, groups, pairs):
                 for seq in seqs
             ]
             require(
-                identities[0] == identities[1] == identities[2]
+                all(v == identities[0] for v in identities)
                 and len(set(identities[0])) == len(old)
                 and all(text for _, text in identities[0]),
-                "同类对象定位歧义，请核对三稿并指定对应块",
+                "同类对象定位歧义，请核对各稿并指定对应块",
             )
-            triples = list(zip(old, manual, new, strict=True))
-        for a, b, c in triples:
+            triples = list(zip(*indexes, strict=True))
+        for positions in triples:
             require(
-                shape(bodies[0][a]) == shape(bodies[1][b]) == shape(bodies[2][c]),
+                len({shape(body[i]) for body, i in zip(bodies, positions, strict=True)})
+                == 1,
                 "选位对象类型不一致",
             )
-            changes.setdefault(key, []).append((a, b, c))
+            changes.setdefault(key, []).append(tuple(positions))
     require(len(used) == len(pairs), "存在未使用的选位")
     return changes
 
@@ -226,33 +235,63 @@ def partition(group, changes, side, *, saved=False):
             group[(*key, j)] = [row[side] + offset]
 
 
-def reconcile(old, human, fresh, out, *, decision=None):
+def reconcile(old, human, fresh, out, *, decision=None, issued=None):
     require(not Path(out).exists(), "目标存在")
-    inputs = [sha(Path(p)) for p in (old, human, fresh)]
+    paths = [old, human, fresh]
+    if issued is not None:
+        paths.append(issued)
+        require(isinstance(decision, dict), "四稿须核对交付历史并批准")
+    inputs = [sha(Path(p)) for p in paths]
     pairs = []
+    choices = {}
     if decision is not None:
-        expected = proposal(old, human, fresh)
+        expected = proposal(old, human, fresh, issued=issued)
         require(decision.get("approved") is True, "核对记录未经批准")
         pairs = decision.get("pairs")
         require(
             isinstance(pairs, list)
             and all(
                 isinstance(row, list)
-                and len(row) == 3
+                and len(row) == len(paths)
                 and all(type(v) is int and v > 0 for v in row)
                 for row in pairs
             ),
             "选位格式无效",
         )
+        if issued is not None:
+            reason = decision.get("reason")
+            resolutions = decision.get("resolutions")
+            require(
+                isinstance(reason, str)
+                and reason.strip()
+                and isinstance(resolutions, list),
+                "须说明选位依据及核对历史",
+            )
+            for item in resolutions:
+                require(
+                    isinstance(item, dict)
+                    and set(item) == {"blocks", "keep", "reason"}
+                    and isinstance(item["blocks"], list)
+                    and len(item["blocks"]) == 4
+                    and all(type(v) is int and v > 0 for v in item["blocks"])
+                    and item["keep"] in ("human", "fresh")
+                    and isinstance(item["reason"], str)
+                    and item["reason"].strip(),
+                    "冲突裁定须包含四稿块号、保留方及理由",
+                )
+                loc = tuple(item["blocks"])
+                require(loc not in choices, "重复裁定")
+                choices[loc] = item
+            expected.update(reason=reason, resolutions=resolutions)
         require(
             decision == dict(expected, approved=True, pairs=pairs), "原稿或核对证据变化"
         )
-    docs = [checked(p, reviewed=decision is not None) for p in (old, human, fresh)]
+    docs = [checked(p, reviewed=decision is not None) for p in paths]
     from drawings import primary
 
     for doc in docs:
         primary(doc._element.body)
-    a, b, c = docs
+    a, b, c = docs[:3]
     require(
         len(
             {
@@ -277,7 +316,12 @@ def reconcile(old, human, fresh, out, *, decision=None):
     splits = split_repeated(bodies, groups, pairs)
     for side, group in enumerate(groups):
         partition(group, splits, side)
-    original, edited, generated = groups
+    original, edited, generated = groups[:3]
+    if issued is not None:
+        require(
+            all(g.keys() == original.keys() for g in groups),
+            "四稿对象区间增删或移位，保留原件",
+        )
     require(original or edited or generated, "没有可核对的无标记对象")
     require(
         original.keys() <= edited.keys() and original.keys() <= generated.keys(),
@@ -290,15 +334,15 @@ def reconcile(old, human, fresh, out, *, decision=None):
             [body[i] for i in group.get(key, ())]
             for body, group in zip(bodies, groups, strict=True)
         ]
-        before, manual, new = blocks
+        before, manual, new = blocks[:3]
         for seq in blocks:
             require(
                 len(set(map(shape, seq))) == len(seq),
                 "同一区间有同类对象，无法唯一匹配",
             )
         content = [wrapper(seq) for seq in blocks]
-        x, y, _ = content
-        first, left, right = [
+        x, y, _ = content[:3]
+        first, left, right, *history = [
             fingerprint(d, n) for d, n in zip(docs, content, strict=True)
         ]
         if not manual:
@@ -321,9 +365,23 @@ def reconcile(old, human, fresh, out, *, decision=None):
                 [shape(v) for v in before] == [shape(v) for v in manual][: len(before)],
                 "对象结构或顺序变化",
             )
-            if first == left and styles(a, x) == styles(b, y):
+            if (
+                first == left
+                and styles(a, x) == styles(b, y)
+                and (
+                    not history
+                    or (
+                        history[0] == left
+                        and styles(docs[3], content[3]) == styles(b, y)
+                    )
+                )
+            ):
                 continue
-            require(first == right or left == right, "同一对象双方修改，保留原件")
+            if first != right and left != right:
+                loc = tuple(group[key][0] + 1 for group in groups)
+                require(loc in choices, f"同一对象双方修改或人工回退 {loc}，保留原件")
+                if choices.pop(loc)["keep"] == "fresh":
+                    continue
         else:
             # Only insert into an empty gap in both old and new documents.
             for row, group in zip(labels, groups, strict=True):
@@ -351,6 +409,7 @@ def reconcile(old, human, fresh, out, *, decision=None):
         changes.append(
             {"before": key[0], "after": key[1], "count": len(manual), "digest": left}
         )
+    require(not choices, "存在与实际冲突不符的裁定")
     result = roundtrip(c)
     saved = list(result._element.body)
     matched = locate(saved, anchors(saved), shared)
@@ -367,8 +426,11 @@ def reconcile(old, human, fresh, out, *, decision=None):
             "回读对象或媒体与输入不同",
         )
     objects = snapshot(result)
-    require(inputs == [sha(Path(p)) for p in (old, human, fresh)], "核对期间稿件变化")
+    require(inputs == [sha(Path(p)) for p in paths], "核对期间稿件变化")
     if decision is not None:
         require(decision["inputs"] == inputs, "取证期间稿件变化")
     save(result, out)
-    return {"changes": changes, "objects": objects}
+    report = {"changes": changes, "objects": objects}
+    if issued is not None:
+        report["resolutions"] = decision["resolutions"]
+    return report

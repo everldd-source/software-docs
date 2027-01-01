@@ -6,6 +6,7 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+import table_merge
 from clauses import header
 from docx import Document
 from docx.oxml.ns import qn
@@ -49,7 +50,7 @@ def create(path, data):
         stream.write(data)
 
 
-def plain_layout(doc, table):
+def plain_layout(doc, table, names=None):
     """Compare the grid and formatting independently of Word's text run splits."""
     node = deepcopy(table)
     width = len(node.xpath("./w:tblGrid/w:gridCol"))
@@ -75,16 +76,61 @@ def plain_layout(doc, table):
             ):
                 return None
         if run.xpath("ancestor::w:tr/w:trPr/w:tblHeader"):
+            if names:
+                if not run.xpath(
+                    "./w:rPr/w:b[not(@w:val) or @w:val='1' or @w:val='true']"
+                ):
+                    return None
+                run.getparent().remove(run)
             continue
         run.getparent().remove(run)
     try:
+        if names:
+            # Compare formatting by business identity, not by physical row number.
+            if node.xpath(
+                "./*[not(self::w:tblPr or self::w:tblGrid or self::w:tr)]"
+                "|./w:tr/*[not(self::w:trPr or self::w:tc)]"
+                "|.//w:tc/*[not(self::w:tcPr or self::w:p)]"
+                "|.//w:p/*[not(self::w:pPr)]"
+            ):
+                return None
+            grid = [[c.text for c in r.cells] for r in Table(table, doc).rows]
+            rows = table_merge.index(grid, names)
+            layout = {}
+            deps = styles(doc, node)
+            for key, tr in zip([None, *rows], node.xpath("./w:tr"), strict=True):
+                for col, tc in zip(grid[0], tr.xpath("./w:tc"), strict=True):
+                    for size in tc.xpath("./w:tcPr/w:tcW"):
+                        size.getparent().remove(size)
+                    layout[key, col] = fingerprint(doc, tc)
+                    tr.remove(tc)
+                layout[key, None] = fingerprint(doc, tr)
+                node.remove(tr)
+            node.remove(node.xpath("./w:tblGrid")[0])
+            return fingerprint(doc, node), deps, layout
         return fingerprint(doc, node), styles(doc, node)
     except ValueError:
         # Unsupported dependencies require the original, never a text fallback.
         return None
 
 
-def view(path, keys, *, simple_tables=False, captions=False, layouts=None):
+def matching_layout(before, after):
+    if not before or not after or before[:2] != after[:2]:
+        return False
+    cells = before[2]
+    patterns = {(k is None, col is None, v) for (k, col), v in cells.items()}
+    for (k, col), v in after[2].items():
+        if (k, col) in cells:
+            if cells[k, col] != v:
+                return False
+        elif (k is None, col is None, v) not in patterns:
+            return False
+    return True
+
+
+def view(
+    path, keys, *, simple_tables=False, captions=False, layouts=None, table_keys=None
+):
     """Extract plain paragraphs by bookmark. Unknown regions are never overwritten."""
     doc = Document(path)
     names = {"SD" + digest(k)[:28]: k for k in keys}
@@ -139,8 +185,9 @@ def view(path, keys, *, simple_tables=False, captions=False, layouts=None):
                 sections[current][1].append(None)
                 continue
             first = "".join(node.xpath("./w:tr[1]/w:tc[1]//w:t/text()"))
-            if layouts is not None and first not in ID_COLUMNS:
-                layouts[current] = plain_layout(doc, node)
+            columns = (table_keys or {}).get(current)
+            if layouts is not None and (columns or first not in ID_COLUMNS):
+                layouts[current] = plain_layout(doc, node, columns)
                 if layouts[current] is None:
                     sections[current][1].append(None)
                     continue
@@ -186,7 +233,7 @@ def recover_table(block, original, edited):
     return "\n".join(lines)
 
 
-def recover(md, original, edited, out):
+def recover(md, original, edited, out, *, table_keys=None):
     # Here the comparison is within one issued version, unlike a three-way
     # upgrade. A customer may edit the copy but must not replace its identity.
     def identity(path):
@@ -196,10 +243,24 @@ def recover(md, original, edited, out):
     if identity(original) != identity(edited):
         raise ValueError("回传稿与导出稿身份不一致，请核对客户、版本和原件")
     source = blocks(text(md))
+    if table_keys is not None:
+        table_merge.validate_keys(table_keys, source)
     old_layout, new_layout = {}, {}
-    a, _ = view(original, source, simple_tables=True, captions=True, layouts=old_layout)
+    a, _ = view(
+        original,
+        source,
+        simple_tables=True,
+        captions=True,
+        layouts=old_layout,
+        table_keys=table_keys,
+    )
     b, notes = view(
-        edited, source, simple_tables=True, captions=True, layouts=new_layout
+        edited,
+        source,
+        simple_tables=True,
+        captions=True,
+        layouts=new_layout,
+        table_keys=table_keys,
     )
     if list(a) != list(source) or list(b) != list(a):
         raise ValueError("标题定位变化，保留原稿，按对应关系人工复核")
@@ -207,6 +268,17 @@ def recover(md, original, edited, out):
     unresolved = []
     for key, (title, values) in a.items():
         head, *body = source[key].splitlines()
+        if table_keys and key in table_keys:
+            if (
+                title != b[key][0]
+                or not head.endswith(" " + title)
+                or not matching_layout(old_layout.get(key), new_layout.get(key))
+            ):
+                raise ValueError(f"{key} 请复核标题、业务键及平表格式，保留原稿")
+            source[key] = table_merge.recover_grid(
+                source[key], values, b[key][1], table_keys[key]
+            )
+            continue
         if any(not isinstance(v, str) for v in values + b[key][1]):
             update = (
                 recover_table(source[key], values, b[key][1])
@@ -240,7 +312,8 @@ def recover(md, original, edited, out):
             source[key] = head + "\n\n" + "\n\n".join(b[key][1])
     create(
         out,
-        header(text(md))
+        (table_merge.marker(table_keys) if table_keys else "")
+        + header(text(md))
         + (
             "<!-- review-original:" + ",".join(unresolved) + " -->\n"
             if unresolved
@@ -267,7 +340,9 @@ def recover(md, original, edited, out):
             for path in (original, edited)
         ),
         "comments": notes,
-        "scope": "正文纯文本和首列唯一且稳定的单张平表，样式、页眉页脚及复杂对象另核",
+        "scope": "指定业务键的平表须核对四稿，列宽随模板重排"
+        if table_keys
+        else "正文纯文本和首列唯一且稳定的单张平表，样式、页眉页脚及复杂对象另核",
     }
 
 
@@ -364,6 +439,7 @@ def main():
         "draft": "code db plan out",
         "impact": "before after plans+",
         "merge": "old human fresh out",
+        "table-review": "old issued human fresh keys",
         "recover": "md original edited out",
         "objects": "old human fresh scope out",
         "object-list": "source",
@@ -385,6 +461,12 @@ def main():
             sp.add_argument("--previous")
         if cmd == "unmarked":
             sp.add_argument("--decision")
+        if cmd in ("positions", "unmarked", "merge"):
+            sp.add_argument("--issued")
+        if cmd == "merge":
+            sp.add_argument("--table-decision")
+        if cmd == "recover":
+            sp.add_argument("--table-keys")
         if cmd == "guide":
             sp.add_argument("plan", nargs="?")
         if cmd == "sync":
@@ -429,11 +511,22 @@ def main():
         md = draft(a.code, bind_fields(plan, db), a.pack)
         create(a.out, md)
         return {"pending_sources": pending, "placeholders": md.count("【待补】")}
+    if cmd == "table-review":
+        return table_merge.review(
+            list(map(text, [a.old, a.issued, a.human, a.fresh])), read(a.keys)
+        )
     if cmd == "merge":
-        data, conflicts = merge(*map(text, [a.old, a.human, a.fresh]))
+        details = {}
+        data, conflicts = merge(
+            *map(text, [a.old, a.human, a.fresh]),
+            issued=text(a.issued) if a.issued else None,
+            decision=read(a.table_decision) if a.table_decision else None,
+            details=details,
+        )
         create(a.out, data)
         return {
             "conflicts": conflicts,
+            "details": details,
             "status": "待核实" if conflicts else "已合并候选稿",
         }
     if cmd == "object-list":
@@ -443,17 +536,19 @@ def main():
     if cmd == "positions":
         from unmarked import proposal
 
-        return proposal(a.old, a.human, a.fresh)
+        return proposal(a.old, a.human, a.fresh, issued=a.issued)
     if cmd == "unmarked":
         from unmarked import reconcile
 
         if not a.decision:
-            return reconcile(a.old, a.human, a.fresh, a.out)
+            return reconcile(a.old, a.human, a.fresh, a.out, issued=a.issued)
         decision = read(a.decision)
         receipt = Path(a.decision + ".used")
         if receipt.exists():
             raise ValueError("已使用选位记录，请重新取证")
-        result = reconcile(a.old, a.human, a.fresh, a.out, decision=decision)
+        result = reconcile(
+            a.old, a.human, a.fresh, a.out, decision=decision, issued=a.issued
+        )
         with receipt.open("x", encoding="utf8") as stream:
             json.dump(
                 {"inputs": decision["inputs"], "output": a.out},
@@ -466,7 +561,16 @@ def main():
 
         return transfer(a.old, a.human, a.fresh, a.scope, a.out)
     if cmd == "recover":
-        return recover(a.md, a.original, a.edited, a.out)
+        keys = read(a.table_keys) if a.table_keys else None
+        if a.table_keys and not keys:
+            raise ValueError("业务键文件为空")
+        return recover(
+            a.md,
+            a.original,
+            a.edited,
+            a.out,
+            table_keys=keys,
+        )
     if cmd == "styles":
         write(a.out, sample_styles(a.source))
     if cmd == "word":
